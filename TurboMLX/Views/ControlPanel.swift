@@ -1985,7 +1985,7 @@ private struct MemoryRows: View {
         case .ltx2:
             "Frees Gemma and the text connector (about 14 GB) once the prompt is read, and the transformer before the clip is decoded. A prompt that was not in the queue yet loads them again."
         case .ltx25:
-            "Frees Gemma 4 and the text connector (about 15 GB) once the prompt is read, and the transformer before the clip is decoded. A prompt that was not in the queue yet loads them again."
+            "Frees Gemma 4 and the text connector once the prompt is read, and the transformer before the clip is decoded. A prompt that was not in the queue yet loads them again."
         case .seedVR2:
             "SeedVR2 always reads and writes the picture in tiles."
         case .idol:
@@ -1999,6 +1999,11 @@ private struct MemoryRows: View {
     }
 
     var body: some View {
+        if let model = app.selectedModel, model.family.isLTX,
+           let peak = app.estimatedPeakMemory(for: model, lowMemory: settings.lowMemory) {
+            LabeledContent("Estimated peak GPU memory", value: "\(Int(peak.rounded(.up))) GB")
+                .help("Estimated unified memory used by the engine at peak for this clip’s size, duration, and Save memory setting.")
+        }
         // SeedVR2 already works in tiles: the switch would change nothing.
         if !family.isUpscaler {
             Toggle(isOn: $settings.lowMemory) {

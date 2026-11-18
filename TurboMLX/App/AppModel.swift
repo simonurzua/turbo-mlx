@@ -507,25 +507,28 @@ final class AppModel {
         return .ready(choice, entry)
     }
 
-    /// A generation this Mac cannot hold: the engine would run out of memory and die with it, so
-    /// it is refused, with the change that would make it fit.
-    private func memoryBlocker(for model: ModelDescriptor) -> Blocker? {
+    func estimatedPeakMemory(for model: ModelDescriptor, lowMemory: Bool) -> Double? {
         let size = settings.size(for: model.family)
         let frames = model.family.media == .video ? settings.videoFrames
             : model.family.isSong ? Int(settings.songSeconds * 25)
             : model.family.media == .audio ? Int(settings.soundSeconds * 50) : nil
-        guard let peak = MemoryEstimate.peak(model: model, size: size, frames: frames, lowMemory: settings.lowMemory)
-        else { return nil }
         // A LoRA's matrices stay in memory beside the model's, as large as its file.
-        let needed = peak + loraGigabytes(for: model)
-        guard needed > MemoryEstimate.available() else { return nil }
+        return MemoryEstimate.peak(model: model, size: size, frames: frames, lowMemory: lowMemory)
+            .map { $0 + loraGigabytes(for: model) }
+    }
+
+    /// A generation this Mac cannot hold: the engine would run out of memory and die with it, so
+    /// it is refused, with the change that would make it fit.
+    private func memoryBlocker(for model: ModelDescriptor) -> Blocker? {
+        guard let needed = estimatedPeakMemory(for: model, lowMemory: settings.lowMemory),
+              needed > MemoryEstimate.available() else { return nil }
         let fitsAtAll = { (candidate: ModelDescriptor) in
             MemoryEstimate.smallestPeak(model: candidate).map { $0 <= MemoryEstimate.available() } ?? false
         }
         let remedy = if MemoryEstimate.smallestPeak(model: model) != nil, !fitsAtAll(model) {
             models.contains(where: fitsAtAll) ? "choose another model" : "the models need a Mac with more memory"
         } else if !settings.lowMemory,
-                  let saving = MemoryEstimate.peak(model: model, size: size, frames: frames, lowMemory: true),
+                  let saving = estimatedPeakMemory(for: model, lowMemory: true),
                   saving <= MemoryEstimate.available() {
             "turn on Save memory"
         } else if model.family.isUpscaler {

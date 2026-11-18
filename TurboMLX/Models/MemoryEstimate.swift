@@ -2,8 +2,8 @@ import Foundation
 
 /// The memory a generation needs at its peak, so that one this Mac cannot hold is refused before it
 /// starts: when the GPU runs out, a Metal allocation failure ends the engine, and the job with it.
-/// The figures are MLX's peaks in the engine (mlx-swift 0.32.2), measured on an M1 Max for each
-/// catalog model at 512 to 2048 pixels (clips: up to 10 s), with and without Save memory; MLX
+/// Most figures are based on MLX's peaks in the engine (mlx-swift 0.32.2), measured on an M1 Max
+/// at 512 to 2048 pixels (clips: up to 10 s), with and without Save memory; MLX
 /// allocates the same on every Mac. They were measured before the engine wired its memory during a
 /// job, which lowers MLX's peak a little (Klein at 1024 px: 10.1 GB against 12.7), so they err on
 /// the side of letting a generation start. A model added by hand is not judged.
@@ -22,7 +22,7 @@ nonisolated enum MemoryEstimate {
     static let installedGigabytes = Double(ProcessInfo.processInfo.physicalMemory) / Double(1 << 30)
 
     /// Gigabytes the engine should peak at for this request on a Mac with `memory` GB, nil when the
-    /// model is not measured.
+    /// model has no estimate.
     static func peak(model: ModelDescriptor, size: PixelSize, frames: Int?, lowMemory: Bool, memory: Double = installedGigabytes) -> Double? {
         if model.family.isLTX, model.isBuiltIn {
             return clipPeak(model: model, size: size, frames: frames ?? 121, lowMemory: lowMemory, memory: memory)
@@ -118,8 +118,18 @@ nonisolated enum MemoryEstimate {
     // Save memory for 5 s at 768 × 512, 33.8 GB without it for 5 s at 640 × 640, the formula's
     // 18.2 and 30.7 plus about 1 and 3 GB.
     private static func clipPeak(model: ModelDescriptor, size: PixelSize, frames: Int, lowMemory: Bool, memory: Double) -> Double {
-        let heavier = (model.id.contains("q8") ? (lowMemory ? 8.6 : 7.1) : 0)
-            + (model.family == .ltx25 ? (lowMemory ? 1 : 3.1) : 0)
+        let baseAdjustment = model.family == .ltx25 ? (lowMemory ? 1.0 : 3.1) : 0
+        let quantizationAdjustment: Double
+        if !model.id.hasSuffix("-q8") {
+            quantizationAdjustment = 0
+        } else if model.family == .ltx25 {
+            // Extrapolate from Q4 using the published weight sizes. Q8 adds 8.6 GiB for the
+            // transformer and 5.1 GiB for Gemma 4. Save memory keeps them in separate phases.
+            quantizationAdjustment = lowMemory ? 8.6 : 13.7
+        } else {
+            quantizationAdjustment = lowMemory ? 8.6 : 7.1
+        }
+        let heavier = baseAdjustment + quantizationAdjustment
         let megapixels = size.ltxRenderSize.megapixels
         let latentFrames = Double((max(frames, 1) - 1) / 8 + 1)
         let fitted = lowMemory

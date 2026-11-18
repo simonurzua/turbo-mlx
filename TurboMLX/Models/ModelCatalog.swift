@@ -175,7 +175,7 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
         // Not the dev transformer, its LoRA, the diffusion decoder (`_av`) or the temporal upscaler.
         case .ltx25:
             return ["LICENSE", "README.md", "embedded_config.json", "quantize_config.json", "split_model.json",
-                    "transformer-distilled.safetensors", "connector.safetensors", "text_encoder.safetensors",
+                    "transformer-distilled.safetensors", "connector.safetensors", "text_encoder.safetensors", "duration_head.safetensors",
                     "text_encoder_config.json", "tokenizer.json", "tokenizer_config.json", "vae_decoder_conv.safetensors",
                     "vae_encoder_conv.safetensors", "audio_vae.safetensors", "vocoder.safetensors",
                     "spatial_upscaler_x2_v1_0.safetensors", "spatial_upscaler_x2_v1_0_config.json"]
@@ -525,6 +525,18 @@ enum ModelCatalog {
             qualitySizeBytes: 11_320_034_990,
             license: "LTX-2 Community",
             recommendedMemoryGB: 32,
+            isBuiltIn: true
+        ),
+        ModelDescriptor(
+            name: "LTX-2.5 Q8 · 64 GB RAM",
+            detail: "The 8-bit version of LTX-2.5, with an 8-bit transformer and Gemma 4 text encoder. Generates video with sound from a prompt or reference frames.",
+            family: .ltx25,
+            source: .huggingFace(repo: "dgrauet/ltx-2.5-mlx-q8"),
+            revision: "746ca9aacb697d2c739f544d68b584214dedcc75",
+            sizeBytes: 43_489_487_121,
+            qualitySizeBytes: 20_595_222_296,
+            license: "LTX-2 Community",
+            recommendedMemoryGB: 64,
             isBuiltIn: true
         ),
         ModelDescriptor(
