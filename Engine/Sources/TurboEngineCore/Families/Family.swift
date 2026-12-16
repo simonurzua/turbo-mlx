@@ -26,6 +26,8 @@ public struct FamilyRequest {
     public var imagePath: String? { imagePaths.first }
     /// LTX: the picture a clip ends on (its last frame), with or without `imagePath` to start from.
     public var lastImagePath: String?
+    /// H3 Ref2VA media paths, interleaved in request order.
+    public var references: [String] = []
     /// LTX: the pictures a clip passes through between its first and its last frame, each at a
     /// pixel frame (`LTXKeyframes.resolved` settles them on the clip's length).
     public var keyframes: [KeyframeSpec] = []
@@ -135,7 +137,7 @@ extension PreviewingFamilyModel {
 /// Loads the model a spec names, by family.
 public enum FamilyLoader {
     /// Families this engine implements, as the app names them.
-    public static let families = ["flux2-klein", "flux3-klein", "moss-image", "ideogram-4.6", "z-image-turbo", "qwen-image", "qwen-image-edit", "ming", "sensenova", "ltx-2", "ltx-2.5", "seedvr2", "idol", "minimax-music3", "moss-soundeffect"]
+    public static let families = ["flux2-klein", "flux3-klein", "moss-image", "ideogram-4.6", "z-image-turbo", "qwen-image", "qwen-image-edit", "ming", "sensenova", "ltx-2", "ltx-2.5", "minimax-h3-fl2va", "minimax-h3-ref2va", "seedvr2", "idol", "minimax-music3", "moss-soundeffect"]
 
     public static func load(_ spec: ModelSpec, loadTokenizer: Bool = true) throws -> FamilyModel {
         let root = URL(fileURLWithPath: spec.path)
@@ -168,6 +170,10 @@ public enum FamilyLoader {
             return try Music3Model(folder: root, loadTokenizer: loadTokenizer)
         case "moss-soundeffect":
             return try MossSoundEffectModel(folder: root, loadTokenizer: loadTokenizer)
+        case "minimax-h3-ref2va":
+            return try H3VideoModel(folder: root, ref2va: true)
+        case "minimax-h3-fl2va":
+            return try H3VideoModel(folder: root)
         case "ltx-2", "ltx-2.5":
             // LTX-2.5 packs carry their text encoder; LTX-2.3 needs the Gemma 3 folder.
             if spec.textEncoderPath == nil, !LTXVideoModel.hasOwnTextEncoder(root) { throw EngineError.missingTextEncoder(spec.family) }

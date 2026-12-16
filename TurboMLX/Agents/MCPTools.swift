@@ -72,17 +72,21 @@ enum MCPTools {
                     "guidance": ["type": "number", "description": "1 to 7, for the models list_models gives a guidance, and LTX's quality mode."],
                     "seed": ["type": "integer", "description": "0 to 4294967295; random if left out. Several results take consecutive seeds."],
                     "count": ["type": "integer", "description": "How many to make, 1 to 8, each its own job. 1 if left out."],
-                    "duration": ["type": "number", "description": "Seconds: a clip's length (1 to 10), a song's longest (10 to 360), a sound's (0.5 to 30)."],
+                    "duration": ["type": "number", "description": "Seconds: a clip's length (H3 5 to 15 at 24 fps, LTX 1 to 10), a song's longest (10 to 360), a sound's (0.5 to 30)."],
                     "auto_duration": ["type": "boolean", "description": "Clips, for the models that list it: the model makes the clip as long as the prompt describes, up to duration."],
                     "fps": ["type": "integer", "description": "Clips: \(GenerationSettings.videoFrameRates.map(String.init).joined(separator: ", ")) frames a second. \(GenerationSettings().videoFrameRate) if left out."],
                     "lyrics": ["type": "string", "description": "A song's lyrics, section tags such as [verse] and [chorus] on lines of their own."],
                     "instrumental": ["type": "boolean", "description": "A song without words. A song given no lyrics is one."],
+                    "references": [
+                        "type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 12,
+                        "description": "H3 Ref2VA only. Ordered paths, history numbers or job IDs. Up to 9 images, 3 videos with sound and 3 audio files, 12 total. Include an image or video. Name them <Picture 1>, <Video 1>, <Audio 1> in the prompt. A video's soundtrack also counts for audio numbering."
+                    ] as [String: Any],
                     "reference_image": ["type": "string", "description": "The picture to start from: the number or job_id of an earlier result, or the path of an image on this Mac (a clip stands for its first frame). Needed by the edit, upscale and 3D models; a clip starts on it."],
                     "more_reference_images": [
                         "type": "array", "maxItems": moreReferences, "items": ["type": "string"],
                         "description": "Images, for the models that list it: further pictures to make the image from, after reference_image, each given as it is. The prompt names them by their order: reference_image is \"the first picture\", these are \"the second picture\" and on.",
                     ] as [String: Any],
-                    "last_frame_image": ["type": "string", "description": "LTX clips: the picture the clip ends on, given as reference_image."],
+                    "last_frame_image": ["type": "string", "description": "LTX or H3 clips: the picture the clip ends on, given as reference_image."],
                     "scale": ["type": "number", "description": "The upscaler: 2, 3 or 4 times the picture's sides. 2 if left out."],
                     "softness": ["type": "number", "description": "The upscaler: 0 to 1, how much the picture is softened before it is enlarged, for smoother results from a noisy or over-sharpened one. 0 if left out."],
                     "detail": ["type": "string", "enum": details, "description": "3D objects: how many Gaussians the object is made of. \(ObjectDetail.label(ObjectDetail.defaultGaussians)) if left out."],
@@ -265,6 +269,8 @@ enum MCPTools {
         if family.takesPrompt { inputs += ["prompt", "prompt_blocks"] }
         if model.supportsNegativePrompt { inputs.append("negative_prompt") }
         if family.isLTX { inputs += ["mode", "negative_prompt (mode quality)", "guidance (mode quality)", "fps"] }
+        if family.isH3 { inputs.append("fps (24 only)") }
+        if family == .h3Ref { inputs.append("references (required)") }
         if family.picksDuration { inputs.append("auto_duration") }
         if family.takesReferenceImage { inputs.append(family.requiresReferenceImage ? "reference_image (required)" : "reference_image") }
         if family.maxReferenceImages > 1 { inputs.append("more_reference_images (up to \(family.maxReferenceImages - 1))") }
@@ -423,13 +429,19 @@ enum MCPTools {
         }
         if let count = integer(arguments, "count") { settings.batchCount = min(max(count, 1), GenerationSettings.maxBatch) }
         if let duration = number(arguments, "duration") {
-            settings.videoSeconds = min(max(duration, GenerationSettings.videoDurations.lowerBound), GenerationSettings.videoDurations.upperBound)
+            if family.isH3 {
+                guard (5...15).contains(duration) else { throw MCPToolError("H3 duration must be 5 to 15 seconds.") }
+                settings.videoSeconds = duration
+            } else {
+                settings.videoSeconds = min(max(duration, GenerationSettings.videoDurations.lowerBound), GenerationSettings.videoDurations.upperBound)
+            }
             // Kept within their own lengths when the job is queued.
             settings.songSeconds = duration
             settings.soundSeconds = duration
         }
         if let automatic = arguments["auto_duration"] as? Bool { settings.videoAutoDuration = automatic }
         if let fps = integer(arguments, "fps") {
+            if family.isH3, fps != 24 { throw MCPToolError("H3 requires 24 fps.") }
             guard GenerationSettings.videoFrameRates.contains(fps) else {
                 throw MCPToolError("fps must be \(GenerationSettings.videoFrameRates.map(String.init).joined(separator: ", ")).")
             }
@@ -464,6 +476,35 @@ enum MCPTools {
             }
         }
         if let saveMemory = arguments["save_memory"] as? Bool { settings.lowMemory = saveMemory }
+        if family == .h3Ref {
+            guard ["reference_image", "reference_image_data", "last_frame_image", "last_frame_image_data",
+                   "more_reference_images"].allSatisfy({ arguments[$0] == nil }) else {
+                throw MCPToolError("Use references alone for Ref2VA. First and last frames belong to FL2VA.")
+            }
+            guard let list = arguments["references"] as? [Any], (1...H3MediaKind.maxReferences).contains(list.count) else {
+                throw MCPToolError("Give 1 to 12 references in prompt order.")
+            }
+            for value in list {
+                let url: URL
+                var bytes: Data?
+                if let media = value as? [String: String], let name = media["name"],
+                   let encoded = media["data"], let data = Data(base64Encoded: encoded) {
+                    url = URL(fileURLWithPath: name)
+                    bytes = data
+                } else if let input = reference(value) {
+                    if case .path(let path) = input {
+                        url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+                    } else {
+                        url = app.url(for: try result(input, app: app))
+                    }
+                } else {
+                    throw MCPToolError("Each reference needs a path, history number or job ID.")
+                }
+                settings.h3References.append(try await HistoryStore.importH3Reference(from: url, data: bytes))
+            }
+        } else if arguments["references"] != nil {
+            throw MCPToolError("Only H3 Ref2VA accepts references.")
+        }
         if family.takesReferenceImage {
             settings.referenceImage = try await reference("reference_image", arguments, app: app)
         }
@@ -802,6 +843,7 @@ enum MCPTools {
         if let strength = request.strength { inputs["strength"] = strength }
         if let kept = request.imageStrength { inputs["strength"] = ((1 - kept) * 100).rounded() / 100 }
         // The pictures themselves stay in the app's folder: the agent asks the user for them.
+        if let media = request.h3References { inputs["reference_types"] = media.compactMap { H3MediaKind(filename: $0)?.rawValue } }
         if request.referenceImage != nil { inputs["had_reference_image"] = true }
         if let more = request.moreReferenceImages, !more.isEmpty { inputs["had_more_reference_images"] = more.count }
         if request.lastFrameImage != nil { inputs["had_last_frame_image"] = true }

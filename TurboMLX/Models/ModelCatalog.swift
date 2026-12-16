@@ -13,6 +13,8 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
     case senseNova = "sensenova"
     case ltx2 = "ltx-2"
     case ltx25 = "ltx-2.5"
+    case h3 = "minimax-h3-fl2va"
+    case h3Ref = "minimax-h3-ref2va"
     case seedVR2 = "seedvr2"
     case idol
     case minimaxMusic3 = "minimax-music3"
@@ -33,6 +35,8 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
         case .senseNova: "SenseNova-U1.5"
         case .ltx2: "LTX-2"
         case .ltx25: "LTX-2.5"
+        case .h3: "MiniMax H3 FL2VA Q4"
+        case .h3Ref: "MiniMax H3 Ref2VA Q4"
         case .seedVR2: "SeedVR2"
         case .idol: "Idol"
         // The licence asks for this name, as written, wherever a product shows the model.
@@ -58,12 +62,15 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
     /// Whether the model outputs RGBA, so a transparent background can be kept.
     var producesAlpha: Bool { self == .ming }
 
-    var media: MediaKind { isLTX ? .video : self == .idol ? .model3D : self == .minimaxMusic3 || self == .mossSoundEffect ? .audio : .image }
+    var media: MediaKind { isLTX || isH3 ? .video : self == .idol ? .model3D : self == .minimaxMusic3 || self == .mossSoundEffect ? .audio : .image }
 
     /// Songs with lyrics (MiniMax-Music3), as against sound effects (MOSS-SoundEffect): both are sound.
     var isSong: Bool { self == .minimaxMusic3 }
 
     /// Lightricks' video models: LTX-2.3 with Gemma 3 beside it, LTX-2.5 with its own Gemma 4.
+    var isH3: Bool { self == .h3 || self == .h3Ref }
+    var h3Transformer: String { self == .h3Ref ? "transformer_ref" : "transformer" }
+
     var isLTX: Bool { self == .ltx2 || self == .ltx25 }
 
     /// LTX-2.5 can pick a clip's length from its prompt (its DurationHead).
@@ -79,12 +86,12 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
     /// Things', which sizes its pictures so.
     var sizeMultiple: Int { self == .senseNova ? 32 : self == .drawThings ? 64 : 16 }
 
-    /// A reference image: the first frame of a clip (LTX-2), the picture an image is edited from
+    /// A reference image: the first frame of a clip (LTX or H3), the picture an image is edited from
     /// as the prompt says (FLUX.2 Klein, FLUX 3, Ideogram, Qwen-Image Edit, SenseNova) or starts from (Z-Image,
     /// Qwen-Image, FLUX.2 Klein), the picture an upscaler enlarges.
     /// Draw Things makes its image from one too (image to image, by the Strength).
     var takesReferenceImage: Bool {
-        isLTX || editsReference || startsFromImage || isUpscaler || self == .idol || self == .drawThings
+        takesLastFrame || editsReference || startsFromImage || isUpscaler || self == .idol || self == .drawThings
     }
 
     /// The families that edit the reference picture as the prompt says, reading it next to the image.
@@ -119,8 +126,14 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
         }
     }
 
-    /// A second image, the frame a clip ends on (LTX), with or without the first.
-    var takesLastFrame: Bool { isLTX }
+    /// A second image, the frame a clip ends on (LTX or H3), with or without the first.
+    var takesLastFrame: Bool { isLTX || self == .h3 }
+
+    /// The FL2VA VAE decodes 17n + 5 frames. Keep the rounded result within 5–15 s.
+    static func h3Frames(seconds: Double) -> Int {
+        let chunks = ((min(15, max(5, seconds)) * 24 - 5) / 17).rounded()
+        return min(20, max(7, Int(chunks))) * 17 + 5
+    }
 
     /// Qwen-Image Edit only edits, SeedVR2 only upscales and Idol makes an object of the picture: they need it.
     var requiresReferenceImage: Bool { self == .qwenImageEdit || isUpscaler || self == .idol }
@@ -140,7 +153,7 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
     var takesLoRAs: Bool {
         switch self {
         case .zImageTurbo, .flux2Klein, .flux3Klein, .mossImage, .ideogram46, .qwenImage, .qwenImageEdit, .ltx2, .ltx25: true
-        case .ming, .senseNova, .seedVR2, .idol, .minimaxMusic3, .mossSoundEffect, .drawThings: false
+        case .h3, .h3Ref, .ming, .senseNova, .seedVR2, .idol, .minimaxMusic3, .mossSoundEffect, .drawThings: false
         }
     }
 
@@ -166,6 +179,7 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
         case .senseNova, .minimaxMusic3: ["."]
         // The MLX pack: Qwen3's shards as OpenMOSS ships them, the DiT and the VAE converted in `mlx/`.
         case .mossSoundEffect: ["text_encoder"]
+        case .h3, .h3Ref: ["text_encoder", "vae", "audio_vae"]
         case .ltx2, .ltx25, .seedVR2, .idol, .drawThings: []
         }
     }
@@ -182,6 +196,9 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
             ["embedded_config.json", "transformer-distilled.safetensors", "connector.safetensors", "text_encoder.safetensors",
              "text_encoder_config.json", "tokenizer.json", "vae_decoder_conv.safetensors", "vae_encoder_conv.safetensors",
              "audio_vae.safetensors", "vocoder.safetensors", "spatial_upscaler_x2_v1_0.safetensors"]
+        case .h3, .h3Ref:
+            ["\(h3Transformer)/config.json", "text_encoder/config.json", "vae/config.json", "audio_vae/config.json",
+             "mlx-prequantized/int4/\(h3Transformer).safetensors", "mlx-prequantized/int4/text_encoder.safetensors"]
         case .seedVR2: Self.seedVR2Files
         case .senseNova: ["config.json", "model.safetensors.index.json"]
         case .idol: Self.idolFiles
@@ -202,7 +219,7 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
         case .ltx25: "tokenizer.json"
         case .seedVR2: nil // no prompt: the engine has the fixed text embedding
         case .idol: nil // no prompt
-        case .minimaxMusic3, .mossSoundEffect: "tokenizer/tokenizer.json"
+        case .h3, .h3Ref, .minimaxMusic3, .mossSoundEffect: "tokenizer/tokenizer.json"
         case .drawThings: nil
         }
     }
@@ -259,7 +276,7 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
         case .mossSoundEffect:
             return weights + ["README.md", "model_index.json", "mlx/*.safetensors", "transformer/config.json", "vae/config.json",
                               "scheduler/*.json", "tokenizer/*"]
-        case .drawThings: return []
+        case .h3, .h3Ref, .drawThings: return []
         }
     }
 
@@ -322,7 +339,7 @@ nonisolated struct ModelDescriptor: Identifiable, Hashable, Codable, Sendable {
     var id: String {
         switch source {
         case .huggingFace(let repo): repo
-        case .local(let path): path
+        case .local(let path): family == .h3Ref ? "minimax-h3-ref2va:" + path : path
         case .drawThings(let id): id
         }
     }
@@ -365,7 +382,7 @@ nonisolated struct ModelDescriptor: Identifiable, Hashable, Codable, Sendable {
         // MiniMax-Music3's guidance (1.5 for its language models, 1.7 for the flow) is the reference's own, fixed.
         // Ideogram 4.6 is distilled to run without it too.
         // Draw Things guides as set there (HTTP), or as the model is usually run (gRPC).
-        case .zImageTurbo, .ideogram46, .senseNova, .ltx2, .ltx25, .seedVR2, .minimaxMusic3, .drawThings: false
+        case .h3, .h3Ref, .zImageTurbo, .ideogram46, .senseNova, .ltx2, .ltx25, .seedVR2, .minimaxMusic3, .drawThings: false
         case .flux2Klein, .flux3Klein: isKleinBase
         }
     }
@@ -388,6 +405,7 @@ nonisolated struct ModelDescriptor: Identifiable, Hashable, Codable, Sendable {
         case .ideogram46: 12
         case .qwenImage, .qwenImageEdit: 20
         case .senseNova: 8
+        case .h3, .h3Ref: 19
         case .ltx2, .ltx25: 8
         case .seedVR2: 1
         case .idol: 50
@@ -429,6 +447,7 @@ nonisolated struct ModelDescriptor: Identifiable, Hashable, Codable, Sendable {
         case .ideogram46: 4...24
         case .qwenImage, .qwenImageEdit: 10...50
         case .senseNova: 4...16
+        case .h3, .h3Ref: 1...50
         case .ltx2, .ltx25: 4...8
         case .seedVR2: 1...1
         case .idol: 10...100

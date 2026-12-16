@@ -188,6 +188,14 @@ final class Bridge: @unchecked Sendable {
                     arguments.removeValue(forKey: key)
                     arguments["\(key)_data"] = data
                 }
+                if let references = arguments["references"] as? [Any] {
+                    arguments["references"] = try references.enumerated().map { index, value -> Any in
+                        guard let path = value as? String,
+                              let data = try picture(value, key: "references \(index + 1)", room: &room, media: true)
+                        else { return value }
+                        return ["name": resolve(path).lastPathComponent, "data": data]
+                    }
+                }
                 // The further pictures keep their order: each one read takes its path's place in the list.
                 if let more = arguments["more_reference_images"] as? [Any] {
                     arguments["more_reference_images"] = try more.enumerated().map { index, value -> Any in
@@ -266,12 +274,12 @@ final class Bridge: @unchecked Sendable {
 
     /// A picture given by its path goes to the app as its bytes, in base 64: the app's sandbox
     /// could not read it. Nil for a job_id, or a result's number ("3", "#3"), which are left for the app.
-    private func picture(_ given: Any?, key: String, room: inout Int) throws -> String? {
+    private func picture(_ given: Any?, key: String, room: inout Int, media: Bool = false) throws -> String? {
         guard let value = given as? String, !value.isEmpty, UUID(uuidString: value) == nil,
               value.range(of: "^\\s*#?[0-9]+\\s*$", options: .regularExpression) == nil else { return nil }
         let url = resolve(value)
         // A clip stands for its first frame, which only a clip of the app's own gives (by its job_id).
-        guard !["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) else {
+        guard media || !["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) else {
             throw Problem(description: "\(key): give a picture; for a clip Turbo MLX made, its number or job_id.")
         }
         guard FileManager.default.isReadableFile(atPath: url.path) else {
@@ -282,7 +290,7 @@ final class Bridge: @unchecked Sendable {
             throw Problem(description: "\(key): \(url.lastPathComponent) is larger than 100 MB.")
         }
         guard size.intValue <= room else {
-            throw Problem(description: "\(key): the pictures are larger than 100 MB together.")
+            throw Problem(description: "\(key): the reference files are larger than 100 MB together.")
         }
         room -= size.intValue
         guard let data = try? Data(contentsOf: url) else { throw Problem(description: "\(key): \(url.path) could not be read.") }

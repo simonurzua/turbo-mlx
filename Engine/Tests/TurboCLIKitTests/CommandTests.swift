@@ -7,6 +7,64 @@ import Testing
 @Suite struct CommandTests {
     let zImage = catalogModel("mflux-community/z-image-turbo-mflux-q4")
 
+    @Test func localH3RequiresBothQ4FilesAndNeverDownloads() throws {
+        let scratch = Scratch()
+        let root = scratch.url.appending(path: "H3")
+        let files = ModelFamily.h3.requiredFiles + ["tokenizer/tokenizer.json", "vae/test.safetensors",
+            "audio_vae/test.safetensors", "mlx-prequantized/int4/vision.safetensors", "first.png", "last.png"]
+        for name in files {
+            let url = root.appending(path: name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+        }
+        let captured = Captured(), backend = FakeBackend(), fetcher = FakeFetcher()
+        let args = ["generate", root.path, "a sunset", "--image", root.appending(path: "first.png").path,
+                    "--last-image", root.appending(path: "last.png").path, "--duration", "5", "--yes"]
+        let code = run(args, environment(scratch), backend: backend, fetcher: fetcher, captured: captured)
+        #expect(code == 0, "\(captured.err)")
+        let params = try #require(backend.commands.first?["params"] as? [String: Any])
+        #expect(params["frames"] as? Int == 124)
+        #expect(params["fps"] as? Double == 24)
+        #expect((params["image"] as? String)?.hasSuffix("first.png") == true)
+        #expect((params["last_image"] as? String)?.hasSuffix("last.png") == true)
+        try FileManager.default.removeItem(at: root.appending(path: "mlx-prequantized/int4/text_encoder.safetensors"))
+        let missing = run(args, environment(scratch), backend: backend, fetcher: fetcher, captured: captured)
+        #expect(missing == ExitCode.modelUnavailable.rawValue)
+        #expect(backend.commands.count == 1)
+        #expect(fetcher.requests.isEmpty)
+    }
+
+    @Test func orderedRef2VASelectsItsOwnTransformer() throws {
+        let scratch = Scratch()
+        let root = scratch.url.appending(path: "H3")
+        let names = ["voice.wav", "picture.png", "motion.mp4", "other.jpg"]
+        let files = ModelFamily.h3Ref.requiredFiles + ["tokenizer/tokenizer.json", "vae/test.safetensors",
+            "audio_vae/test.safetensors", "mlx-prequantized/int4/vision.safetensors"] + names
+        for name in files {
+            let url = root.appending(path: name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+        }
+        let paths = names.map { root.appending(path: $0).path }
+        let captured = Captured(), backend = FakeBackend(), fetcher = FakeFetcher()
+        let base = ["generate", root.path, "a sunset"]
+        let args = base + paths.flatMap { ["--reference", $0] }
+        func execute(_ words: [String]) -> Int32 {
+            run(words, environment(scratch), backend: backend, fetcher: fetcher, captured: captured)
+        }
+        #expect(execute(args) == 0, "\(captured.err)")
+        let params = try #require(backend.commands.first?["params"] as? [String: Any])
+        let model = try #require(backend.commands.first?["model"] as? [String: Any])
+        #expect(model["family"] as? String == "minimax-h3-ref2va")
+        #expect(params["references"] as? [String] == paths)
+        #expect(params["frames"] as? Int == 124)
+        #expect(execute(base) == 2)
+        #expect(execute(base + ["--reference", paths[0]]) == 2)
+        #expect(execute(args + ["--image", paths[1]]) == 2)
+        #expect(execute(args + ["--last-image", paths[1]]) == 2)
+        #expect(fetcher.requests.isEmpty && backend.commands.count == 1)
+    }
+
     @Test func generatePrintsTheFileItMade() {
         let scratch = Scratch()
         install(zImage, in: scratch.hub)

@@ -235,6 +235,12 @@ an ambience, MOSS-SoundEffect: describe what makes the sound, where, and how it 
 More checkpoints of the same families can be added from **⋯ → Add Model…** (a Hugging Face
 repository or a local folder; for Klein you can pick the 4B, 9B or base variant).
 
+**Experimental local video models** · MiniMax H3 FL2VA Q4 accepts a first and a last picture.
+MiniMax H3 Ref2VA Q4 takes ordered images, videos and sound as references.
+Use **Add Model…** with a local [Swift Q4 export](Engine/README.md#minimax-h3-q4).
+The integration has been tested with reduced synthetic weights. Full-size quality and peak memory
+still need verification.
+
 ### Ideogram 4.6's licence
 
 Ideogram 4.6 comes under the Ideogram Non-Commercial Model Agreement, which is downloaded with the

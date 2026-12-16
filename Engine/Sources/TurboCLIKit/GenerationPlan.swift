@@ -66,6 +66,14 @@ struct GenerationPlan {
         if !family.takesPrompt, !prompt.isEmpty {
             throw CLIError.usage("\(name) takes no prompt, only a picture (--image)")
         }
+        if family == .h3Ref {
+            guard options.images.isEmpty, options.lastImage == nil else {
+                throw CLIError.usage("Use --reference separately from --image and --last-image.")
+            }
+            if let problem = H3MediaKind.problem(options.references) { throw CLIError.usage(problem) }
+        } else if !options.references.isEmpty {
+            throw CLIError.usage("--reference requires an H3 Ref2VA Q4 export.")
+        }
         if family.requiresReferenceImage, options.images.isEmpty {
             throw CLIError.usage("\(name) needs a picture: --image FILE")
         }
@@ -79,7 +87,7 @@ struct GenerationPlan {
                 : "\(name) takes at most \(limit) input pictures")
         }
         if options.lastImage != nil, !family.takesLastFrame {
-            throw CLIError.usage("--last-image is for clips (LTX)")
+            throw CLIError.usage("--last-image is for clips (LTX or H3)")
         }
         if !options.loras.isEmpty, !family.takesLoRAs {
             throw CLIError.usage("\(family.displayName) takes no LoRA")
@@ -156,7 +164,7 @@ struct GenerationPlan {
             size = PixelSize(width: 0, height: 0)
         case .video:
             if let custom = options.size {
-                // Any even sides: the engine makes it on LTX's grid of 64 and cuts it back (`PixelSize.ltxRenderSize`).
+                // Render on the model's grid and center-crop to the requested even dimensions.
                 size = PixelSize(width: PixelSize.snapped(Double(custom.width), multiple: 2),
                                  height: PixelSize.snapped(Double(custom.height), multiple: 2))
             } else {
@@ -190,7 +198,14 @@ struct GenerationPlan {
         }
         references = starts ? 0 : ReferenceTokens.megapixels(of: pictures, family: family, size: size)
 
-        if family.media == .video {
+        if family.isH3 {
+            let seconds = options.duration ?? Self.defaultVideoSeconds
+            guard (5.0...15.0).contains(seconds) else { throw CLIError.usage("H3 requires --duration 5 to 15 seconds") }
+            guard options.fps ?? 24 == 24 else { throw CLIError.usage("H3 requires --fps 24") }
+            fps = 24
+            frames = ModelFamily.h3Frames(seconds: seconds)
+            duration = nil
+        } else if family.media == .video {
             let fps = options.fps ?? Self.defaultFrameRate
             guard [24, 25, 30].contains(fps) else { throw CLIError.usage("--fps is 24, 25 or 30") }
             let seconds = options.duration ?? Self.defaultVideoSeconds
@@ -266,7 +281,7 @@ struct GenerationPlan {
         if let negativePrompt { params["negative_prompt"] = negativePrompt }
         if let frames, family.media == .video {
             params["frames"] = frames
-            let made = size.ltxRenderSize
+            let made = size.videoRenderSize(for: family)
             if made != size {
                 params["width"] = made.width
                 params["height"] = made.height
@@ -297,6 +312,7 @@ struct GenerationPlan {
         } else if let image = options.images.first {
             params["image"] = image
         }
+        if !options.references.isEmpty { params["references"] = options.references }
         if let lastImage = options.lastImage { params["last_image"] = lastImage }
         return EngineRequest(model: modelObject, params: params)
     }

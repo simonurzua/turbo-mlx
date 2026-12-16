@@ -114,6 +114,7 @@ public struct GenerationParams: Decodable {
     public let image: String?
     /// LTX: the image the clip ends on, with or without `image` to start from.
     public let lastImage: String?
+    public let references: [String]?
     /// LTX: the images the clip passes through between its first and its last frame, each at a
     /// pixel frame of the clip asked for (`frames`; a negative one counts back from its end).
     public let keyframes: [KeyframeSpec]?

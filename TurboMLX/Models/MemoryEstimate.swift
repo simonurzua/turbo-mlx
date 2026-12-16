@@ -36,6 +36,14 @@ nonisolated enum MemoryEstimate {
     /// model is not measured. `references`: the megapixels of the reference images, as the model reads them.
     static func peak(model: ModelDescriptor, size: PixelSize, frames: Int?, references: Double = 0, lowMemory: Bool,
                      memory: Double = installedGigabytes) -> Double? {
+        if model.family.isH3, case .local(let path) = model.source {
+            // A lower bound only. The port materializes each complete Q4 component in turn.
+            let directory = URL(fileURLWithPath: path).appending(path: "mlx-prequantized/int4")
+            let sizes = [model.family.h3Transformer, "text_encoder"].compactMap { name in
+                try? directory.appending(path: name + ".safetensors").resourceValues(forKeys: [.fileSizeKey]).fileSize
+            }
+            return sizes.max().map { Double($0) / Double(1 << 30) }
+        }
         if model.family.isLTX, model.isBuiltIn {
             return clipPeak(model: model, size: size, frames: frames ?? 121, lowMemory: lowMemory, memory: memory)
         }

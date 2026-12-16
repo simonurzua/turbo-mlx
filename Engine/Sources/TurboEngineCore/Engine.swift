@@ -90,6 +90,9 @@ public final class Engine {
             Memory.peakMemory = 0
             if isCancelled(id) { throw GenerationError.cancelled }
             // A 3D object's settings are refused before anything loads.
+            if params.references?.isEmpty == false, spec.family != "minimax-h3-ref2va" {
+                throw H3Error.invalidInput("Media references require H3 Ref2VA.")
+            }
             if spec.family == "idol" { try IdolError.validate(Self.meshRequest(params)) }
             // So are a song's and a sound effect's.
             if spec.family == "minimax-music3" { try Music3Error.validate(Self.audioRequest(params)) }
@@ -148,6 +151,7 @@ public final class Engine {
                 request.autoDuration = params.autoDuration ?? false
                 request.quality = params.quality ?? false
                 request.lastImagePath = params.lastImage
+                request.references = params.references ?? []
                 request.keyframes = params.keyframes ?? []
                 request.referenceVideo = params.referenceVideo
                 request.secondPass = params.secondPass ?? "none"
@@ -294,7 +298,7 @@ public final class Engine {
         emitter.emit("phase", ["id": id, "phase": "encoding_video"])
         guard let writer, let clip else { throw VideoOutput.OutputError.cannotWrite("no frames were decoded") }
         let clips = [request.referenceVideo?.path, request.retake?.path, request.extend?.path].compactMap { $0 }
-        let inputs = params.imagePaths + request.keyframes.map(\.path) + (params.lastImage.map { [$0] } ?? []) + clips
+        let inputs = params.imagePaths + request.keyframes.map(\.path) + (params.lastImage.map { [$0] } ?? []) + clips + request.references
         let source = Provenance.sourceType(inputs: inputs.map { URL(fileURLWithPath: $0) })
         do {
             try writer.finish()

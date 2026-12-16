@@ -49,7 +49,8 @@ struct AddModelSheet: View {
                     .font(.title3.bold())
                 Text(origin == .search
                      ? "Search Hugging Face for checkpoints in mflux format. The ones Turbo MLX runs come first, with their family already set."
-                     : "A checkpoint in mflux format (saved with mflux-save, or pre-quantized): a Hugging Face repository or a local folder.")
+                     : origin == .folder ? "Choose a model family and the folder containing its checkpoint."
+                     : "A Hugging Face repository in mflux format.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -62,6 +63,7 @@ struct AddModelSheet: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .onChange(of: origin) { if family.isH3 { family = .ming } }
 
             switch origin {
             case .search: searchPane
@@ -205,11 +207,17 @@ struct AddModelSheet: View {
     private var manualForm: some View {
         Form {
             Picker("Family", selection: $family) {
-                ForEach(ModelFamily.allCases.filter(\.runsInEngine), id: \.self) { family in
+                ForEach(ModelFamily.allCases.filter { $0.runsInEngine && (!$0.isH3 || origin == .folder) }, id: \.self) { family in
                     Text(family.displayName).tag(family)
                 }
             }
             if family == .flux2Klein { kleinVariantPicker }
+            if family.isH3 {
+                Text("Choose the root containing mlx-prequantized/int4/\(family.h3Transformer).safetensors and the shared text, vision and VAE files.")
+                if let folder, !ModelLocator.isComplete(folder, family: family) {
+                    Text("Missing Q4 exports, tokenizer, configuration or vision and VAE files.").foregroundStyle(.orange)
+                }
+            }
 
             switch origin {
             case .folder:
@@ -308,6 +316,7 @@ struct AddModelSheet: View {
             let parts = trimmedRepo.split(separator: "/")
             return parts.count == 2 && !trimmedRepo.contains(" ") ? .huggingFace(repo: trimmedRepo) : nil
         case .folder:
+            if family.isH3, let folder, !ModelLocator.isComplete(folder, family: family) { return nil }
             return folder.map { .local(path: $0.path(percentEncoded: false)) }
         }
     }
@@ -316,7 +325,7 @@ struct AddModelSheet: View {
         switch origin {
         case .search: selectedResult?.name ?? ""
         case .huggingFace: trimmedRepo.split(separator: "/").last.map(String.init) ?? ""
-        case .folder: folder?.lastPathComponent ?? ""
+        case .folder: family.isH3 ? family.displayName : folder?.lastPathComponent ?? ""
         }
     }
 

@@ -777,8 +777,8 @@ private struct DraftView: View {
                 GenerationFrame(
                     model: model,
                     size: app.settings.size(for: model.family),
-                    frames: video ? app.settings.videoFrames : nil,
-                    fps: video ? app.settings.videoFrameRate : nil,
+                    frames: video ? app.settings.videoFrames(for: model.family) : nil,
+                    fps: video ? (model.family.isH3 ? 24 : app.settings.videoFrameRate) : nil,
                     isLongest: video && app.settings.autoDuration(for: model.family),
                     songSeconds: model.family.isSong ? app.settings.songSeconds : model.family.media == .audio ? app.settings.soundSeconds : nil
                 )

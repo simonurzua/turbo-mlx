@@ -84,7 +84,8 @@ public final class VideoOutput {
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: sampleRate,
                 AVNumberOfChannelsKey: 2,
-                AVEncoderBitRateKey: 256_000,
+                // H3 delivers stereo at 32 kHz. Use an AAC rate supported at that frequency.
+                AVEncoderBitRateKey: sampleRate == 32_000 ? 160_000 : 256_000,
             ])
             input.expectsMediaDataInRealTime = false
             if writer.canAdd(input) {

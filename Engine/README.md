@@ -17,6 +17,7 @@ Sources/TurboEngineCore/      protocol, mflux checkpoint loading, PNG output, th
   Families/Shared/            what families share: the Qwen3 prompter, the S3-DiT, the schedules,
                               tiled VAE decoding, mixture-of-experts layers, pixels, Pillow's
                               bicubic and Lanczos resizes
+  Families/H3/                experimental local H3 FL2VA and Ref2VA, Q4 export, video and audio
   Families/Klein/             FLUX.2 Klein: Qwen3 text encoder, FLUX.2 transformer, VAE decoder,
                               and the VAE encoder for the pictures an image is edited from
   Families/Flux3/             FLUX 3 Image Klein: the FLUX 3 transformer (per-mode blocks, then
@@ -202,6 +203,96 @@ scripts/build-engine.sh            # builds Release into build/bin/turbo-engine
 
 To work on the engine in Xcode, open `Engine/Package.swift` and run the `turbo-engine` scheme
 with the arguments below.
+
+## MiniMax H3 Q4
+
+Experimental local families `minimax-h3-fl2va` and `minimax-h3-ref2va`, based on
+[Vincent Gourbin's Swift port](https://github.com/VincentGourbin/minimax-h3-swift-mlx/tree/b5c90faf04d222c1bb7e2cd973f69dd2a3b65259).
+Real-checkpoint quality, timing and peak memory remain unverified in Turbo. The
+[port's benchmark](https://github.com/VincentGourbin/minimax-h3-swift-mlx/blob/b5c90faf04d222c1bb7e2cd973f69dd2a3b65259/docs/knowledge/benchmarks/quantization-2026-08.md)
+reports about 19 GB for the int4 transformer alone. A 16 GB Mac cannot hold this implementation.
+The memory check uses the larger Q4 file as a lower bound. Activations, decoding and the
+operating system need additional memory.
+
+Run these commands from the project root with an existing, writable H3 Diffusers folder.
+The exporter uses `transformer/` for FL2VA and `transformer_ref/` for Ref2VA. It writes under `mlx-prequantized/int4/`,
+replacing each destination on success and leaving the original weights in place.
+It quantizes one matrix at a time and keeps one complete packed component until it is saved.
+
+```bash
+scripts/build-engine.sh
+H3="/path/to/H3"
+build/bin/turbo-engine export-h3-q4 "$H3"
+```
+
+For a new Ref2VA folder, use `build/bin/turbo-engine export-h3-q4 "$H3" --ref2va` instead.
+If the same folder already holds the FL2VA text and vision exports, add the original
+`transformer_ref/` directory and run just
+
+```bash
+build/bin/turbo-engine export-h3-q4 "$H3" --ref2va --transformer-only
+```
+
+The runtime folder needs the following files. For Ref2VA replace `transformer` with
+`transformer_ref` in both paths. Both sets can coexist in the same folder.
+
+
+- `mlx-prequantized/int4/{transformer,text_encoder}.safetensors` in the port's v1 format.
+  Eligible linear weights use affine int4 with groups of 64. The embedding, selected input
+  and output projections, timestep modules, refiner and norms retain their original precision.
+- `mlx-prequantized/int4/vision.safetensors` in bf16, produced by Turbo's exporter.
+  For existing Swift exports the original `text_encoder/` shards also work.
+- `transformer/config.json`, `text_encoder/config.json`, `tokenizer/tokenizer.json` and
+  the original `vae/` and `audio_vae/` configs and weights. The image encoder and the
+  video and audio decoders run in their respective floating-point precisions.
+
+Choose **Add Model… → Local Folder → MiniMax H3 FL2VA Q4** and select the root containing these
+folders. The command line also accepts the root directly. A first real test can use
+
+```bash
+build/bin/turbo generate "$H3" "A red ball rolls from left to right across a table" \
+  --image first.png --last-image last.png --duration 5 --fps 24 --size 960x544 \
+  --steps 19 --seed 42 --out h3-first-last.mp4
+```
+
+Each endpoint is optional. The images condition both the prompt and the video latents.
+Check the decoded ends against both inputs and repeat with the pictures swapped and the
+same seed. The engine does not paste either image over the result.
+Durations snap to the nearest valid `17n + 5` frames within 5–15 seconds at 24 fps
+(124–345 frames). Turbo counts transformer calls, so 19 steps use 20 sigma points.
+
+### Ref2VA with images, movies and sound
+
+In **Add Model… → Local Folder** choose **MiniMax H3 Ref2VA Q4**. The root can be the
+same as FL2VA. Use the References section to add files or history results. Arrange them
+before writing the prompt. The app copies each source into its References folder to keep
+the order and the full media available for replay. The command line selects Ref2VA when
+given `--reference` and takes the files in argument order.
+
+```bash
+build/bin/turbo generate "$H3" "The red bicycle from <Picture 1> rolls along a forest path" \
+  --reference bike.png --size 512x320 --duration 5 --steps 19 --seed 42 --save-memory --out h3-ref.mp4
+```
+
+Repeat `--reference` for additional inputs. Up to 9 images, 3 videos and 3 audio files
+are accepted, with at most 12 files total and at least one image or video. The list is
+separate from FL2VA's `--image` and `--last-image`. Model labels are numbered per type,
+starting at 1. A video with a soundtrack contributes an audio label immediately before
+its video label. For example, a movie with sound followed by a WAV and a PNG contributes
+`<Audio 1>`, `<Video 1>`, `<Audio 2>` and `<Picture 1>`. The engine wire field is
+`params.references`, an ordered array of paths. MCP `generate` takes `references` as
+paths or history identifiers, with the helper's 100 MB combined attachment limit.
+
+Try one still first. Images use a 2048-pixel short edge and videos use their own canvas,
+regardless of output size. A reference video needs at least 13 frames after conversion
+to 24 fps. Movies and audio are limited to the generated duration. With 36 GB, start
+with Save memory enabled and monitor memory pressure. The file size check alone cannot
+predict the peak with references.
+
+After building the engine, run `cd Engine && swift test --filter H3Tests`. The GPU tests use
+the engine's Release Metal library and skip if it is absent. Reduced synthetic models exercise
+the export, Q4 reload, ordered mixed media, audio resampling, temporal positions, a denoising step and
+the MP4 writer with stereo audio. No model download is required.
 
 ## Checking LTX-2 against ltx-2-mlx
 

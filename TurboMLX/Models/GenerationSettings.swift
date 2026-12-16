@@ -91,6 +91,7 @@ nonisolated struct GenerationSettings: Codable, Equatable, Sendable {
     /// The pictures after it, in order, for the models that read several (`ModelFamily.maxReferenceImages`),
     /// in the same folder. A model that reads fewer keeps them here and gets only its own.
     var moreReferenceImages: [String] = []
+    var h3References: [String] = []
     /// The image a clip ends on (`ModelFamily.takesLastFrame`), in the same folder.
     var lastFrameImage: String?
     /// Image to image (`ModelFamily.startsFromImage`): how much the new image may change from the
@@ -170,8 +171,9 @@ nonisolated struct GenerationSettings: Codable, Equatable, Sendable {
     }
 
     /// The clip's frames: 8k + 1 (LTX-2's latent frames cover eight), nearest to the duration.
-    var videoFrames: Int {
-        Int((videoSeconds * Double(videoFrameRate) / 8).rounded()) * 8 + 1
+    func videoFrames(for family: ModelFamily) -> Int {
+        if family.isH3 { return ModelFamily.h3Frames(seconds: videoSeconds) }
+        return Int((videoSeconds * Double(videoFrameRate) / 8).rounded()) * 8 + 1
     }
 
     /// Whether this family picks the clip's length, as the settings ask it to.
@@ -263,7 +265,7 @@ nonisolated struct GenerationSettings: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case blocks, negativePrompt, aspect, resolution, usesCustomSize, customWidth, customHeight, steps, guidance,
              randomSeed, seed, batchCount, transparentBackground, lowMemory,
-             videoResolution, videoSeconds, videoFrameRate, videoAutoDuration, referenceImage, moreReferenceImages, lastFrameImage, upscale, softness,
+             videoResolution, videoSeconds, videoFrameRate, videoAutoDuration, referenceImage, moreReferenceImages, h3References, lastFrameImage, upscale, softness,
              halfPrecision, livePreview, loras, moreLoRAs, videoQuality, gaussians, objectMode, lyrics, instrumental, songSeconds,
              soundSeconds, strength, imageChange, startsFromReference
     }
@@ -300,6 +302,7 @@ nonisolated struct GenerationSettings: Codable, Equatable, Sendable {
         videoAutoDuration = try values.decodeIfPresent(Bool.self, forKey: .videoAutoDuration) ?? videoAutoDuration
         referenceImage = try values.decodeIfPresent(String.self, forKey: .referenceImage)
         moreReferenceImages = try values.decodeIfPresent([String].self, forKey: .moreReferenceImages) ?? moreReferenceImages
+        h3References = try values.decodeIfPresent([String].self, forKey: .h3References) ?? []
         lastFrameImage = try values.decodeIfPresent(String.self, forKey: .lastFrameImage)
         upscale = try values.decodeIfPresent(Double.self, forKey: .upscale) ?? upscale
         softness = try values.decodeIfPresent(Double.self, forKey: .softness) ?? softness
@@ -409,6 +412,7 @@ nonisolated struct GenerationRequest: Codable, Hashable, Sendable {
     var referenceImage: String?
     /// The pictures after it, in order, for the models that read several; nil with one or none.
     var moreReferenceImages: [String]?
+    var h3References: [String]?
     /// LTX only: the image the clip ends on, in the same folder.
     var lastFrameImage: String?
     /// Image to image: how much of `referenceImage` the image kept (mflux's image strength, one minus
@@ -474,7 +478,7 @@ nonisolated struct GenerationRequest: Codable, Hashable, Sendable {
 nonisolated extension GenerationRequest {
     private enum CodingKeys: String, CodingKey {
         case prompt, blocks, negativePrompt, seed, size, steps, guidance, transparentBackground, lowMemory, frames, fps,
-             autoDuration, referenceImage, moreReferenceImages, lastFrameImage, imageStrength, upscale, softness,
+             autoDuration, referenceImage, moreReferenceImages, h3References, lastFrameImage, imageStrength, upscale, softness,
              halfPrecision, loras, quality, numGaussians,
              objectMode, lyrics, duration, strength
     }
@@ -496,6 +500,7 @@ nonisolated extension GenerationRequest {
         autoDuration = try values.decodeIfPresent(Bool.self, forKey: .autoDuration)
         referenceImage = try values.decodeIfPresent(String.self, forKey: .referenceImage)
         moreReferenceImages = try values.decodeIfPresent([String].self, forKey: .moreReferenceImages)
+        h3References = try values.decodeIfPresent([String].self, forKey: .h3References)
         lastFrameImage = try values.decodeIfPresent(String.self, forKey: .lastFrameImage)
         imageStrength = try values.decodeIfPresent(Double.self, forKey: .imageStrength)
         upscale = try values.decodeIfPresent(Double.self, forKey: .upscale)
@@ -526,6 +531,7 @@ nonisolated extension GenerationRequest {
         try values.encodeIfPresent(autoDuration, forKey: .autoDuration)
         try values.encodeIfPresent(referenceImage, forKey: .referenceImage)
         try values.encodeIfPresent(moreReferenceImages, forKey: .moreReferenceImages)
+        try values.encodeIfPresent(h3References, forKey: .h3References)
         try values.encodeIfPresent(lastFrameImage, forKey: .lastFrameImage)
         try values.encodeIfPresent(imageStrength, forKey: .imageStrength)
         try values.encodeIfPresent(upscale, forKey: .upscale)

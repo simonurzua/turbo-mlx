@@ -212,10 +212,25 @@ struct Session {
     // MARK: generate
 
     func generate(_ options: GenerateOptions, backend: GenerationBackend) throws {
-        let model = try ModelResolver.resolve(options.model, in: catalog)
+        let local = URL(fileURLWithPath: options.model, isDirectory: true).standardizedFileURL
+        let model: ModelDescriptor
+        if FileManager.default.fileExists(atPath: local.appending(path: "mlx-prequantized/int4").path) {
+            let family: ModelFamily = options.references.isEmpty ? .h3 : .h3Ref
+            guard ModelLocator.isComplete(local, family: family) else {
+                if family == .h3, ModelLocator.isComplete(local, family: .h3Ref) {
+                    throw CLIError.usage("H3 Ref2VA needs --reference FILE.")
+                }
+                throw CLIError(.modelUnavailable, "Incomplete \(family.displayName) folder. Check \(family.h3Transformer), text, tokenizer, vision weights and VAEs.")
+            }
+            model = ModelDescriptor(name: family.displayName, detail: "Local Q4 export",
+                                    family: family, source: .local(path: local.path))
+        } else {
+            model = try ModelResolver.resolve(options.model, in: catalog)
+        }
         var options = options
         options.images = try options.images.map(existingFile)
         options.lastImage = try options.lastImage.map(existingFile)
+        options.references = try options.references.map(existingFile)
         options.loras = try options.loras.map { LoRAOption(path: try existingFile($0.path), scale: $0.scale) }
         if let file = options.lyricsFile {
             guard let text = try? String(contentsOfFile: try existingFile(file), encoding: .utf8) else {
@@ -287,7 +302,7 @@ struct Session {
         }
 
         if model.family.media == .video, plan.size.isExperimentalClip {
-            console.note("experimental: \(plan.size.width) × \(plan.size.height) is far larger than the clips LTX was made for; it takes very long, and a long clip may not finish")
+            console.note("experimental: \(plan.size.width) × \(plan.size.height) is larger than the model's usual clips; it takes very long, and a long clip may not finish")
         }
         let textEncoder = locator.companionLocation(of: model)
         for (index, (seed, output)) in zip(seeds, outputs).enumerated() {

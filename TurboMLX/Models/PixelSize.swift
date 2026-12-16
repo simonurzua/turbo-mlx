@@ -17,6 +17,11 @@ nonisolated struct PixelSize: Hashable, Codable, Sendable {
         PixelSize(width: ((width + 63) / 64) * 64, height: ((height + 63) / 64) * 64)
     }
 
+    func videoRenderSize(for family: ModelFamily) -> PixelSize {
+        guard family.isH3 else { return ltxRenderSize }
+        return PixelSize(width: ((width + 31) / 32) * 32, height: ((height + 31) / 32) * 32)
+    }
+
     /// About `base`² pixels at this proportion (width over height), the way the models' aspect-ratio
     /// buckets were built.
     static func fitting(ratio: Double, base: Int, multiple: Int = 16) -> PixelSize {

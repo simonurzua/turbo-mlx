@@ -22,6 +22,7 @@ struct GenerateOptions: Equatable, Sendable {
     /// frame, the picture to upscale or to make a 3D object of.
     var images: [String] = []
     var lastImage: String?
+    var references: [String] = []
     /// Applied together, in order.
     var loras: [LoRAOption] = []
     /// Image to image: how far the image may go from the picture it starts from (`--strength`).
@@ -180,6 +181,7 @@ enum Arguments {
             case "--guidance": options.guidance = try reader.number(option, in: 0...30)
             case "--count", "-n": options.count = try reader.integer(option, in: 1...100)
             case "--image", "-i": options.images.append(try reader.value(option))
+            case "--reference": options.references.append(try reader.value(option))
             case "--last-image": options.lastImage = try reader.value(option)
             case "--strength": options.strength = try reader.number(option, in: GenerationPlan.strengthRange)
             case "--lora":
@@ -433,10 +435,14 @@ extension Arguments {
               --strength X             an image that starts from --image: how far it may go from it,
                                        0.05 to 0.95 (0.75 unless given). Z-Image and Qwen-Image;
                                        FLUX.2 Klein, which edits the picture without it
-              --last-image FILE        a clip's last frame (LTX)
+              --last-image FILE        a clip's last frame (LTX or H3)
               --lora FILE [--lora-scale X]  (up to 3, each --lora followed by its own scale)
             Clips, songs, sound effects, 3D:
               --duration SECONDS  --fps 24|25|30  --auto-duration (LTX-2.5)  --quality (LTX)
+              For H3 use a local Q4 export folder as MODEL (5–15 seconds, 24 fps).
+              --reference FILE         H3 Ref2VA only. Repeat in prompt order for up to 9 images,
+                                       3 videos and 3 audio files (12 total, at least one visual).
+                                       Use --image and --last-image separately for FL2VA.
               --lyrics TEXT | --lyrics-file FILE | --instrumental (MiniMax-Music3)
               --gaussians N  --object-mode synthetic|real (Idol)
             Memory and output:

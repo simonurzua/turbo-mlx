@@ -183,6 +183,29 @@ final class HistoryStore {
         referencesDirectory.appending(path: name)
     }
 
+    /// Keep the full file, including a movie's soundtrack. The worker inherits
+    /// access to this directory, and history can replay the exact ordered list.
+    nonisolated static func importH3Reference(from url: URL, data: Data? = nil) async throws -> String {
+        guard H3MediaKind(filename: url.lastPathComponent) != nil else { throw ReferenceError.unsupportedMedia }
+        return try await Task.detached(priority: .userInitiated) {
+            let name = UUID().uuidString + "-" + String(url.lastPathComponent.suffix(50))
+            let destination = referenceURL(name)
+            try FileManager.default.createDirectory(at: referencesDirectory, withIntermediateDirectories: true)
+            if let data {
+                try data.write(to: destination, options: .atomic)
+            } else {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let file = url.resolvingSymlinksInPath()
+                guard file.isFileURL, try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw ReferenceError.unsupportedMedia
+                }
+                try FileManager.default.copyItem(at: file, to: destination)
+            }
+            return name
+        }.value
+    }
+
     /// Copies an image into the references folder as a PNG (at most 2048 pixels on the long
     /// side) and returns its name. A clip stands for its first frame: the poster next to it when it
     /// is one of ours, read from the video otherwise.
@@ -249,7 +272,8 @@ final class HistoryStore {
     /// Deletes the reference images that no item in the history and not `current` start or end on.
     func pruneReferences(keeping current: [String]) {
         guard loadError == nil else { return }
-        let used = Set(items.flatMap(\.request.referenceImages) + items.compactMap(\.request.lastFrameImage) + current)
+        var used = Set(items.flatMap(\.request.referenceImages) + items.compactMap(\.request.lastFrameImage) + current)
+        for item in items { used.formUnion(item.request.h3References ?? []) }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: Self.referencesDirectory.path)) ?? []
         for name in names where !used.contains(name) {
             try? FileManager.default.removeItem(at: Self.referenceURL(name))
@@ -258,7 +282,13 @@ final class HistoryStore {
 
     enum ReferenceError: LocalizedError {
         case unreadable
-        var errorDescription: String? { "This file is not an image or a clip Turbo MLX can read." }
+        case unsupportedMedia
+        var errorDescription: String? {
+            switch self {
+            case .unreadable: "This file is not an image or a clip Turbo MLX can read."
+            case .unsupportedMedia: "Choose a supported image, video or audio file."
+            }
+        }
     }
 
     func add(_ item: HistoryItem) {

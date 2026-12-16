@@ -95,7 +95,7 @@ nonisolated enum WorkerCommand: Sendable {
                 "cmd": "generate",
                 "id": jobID.uuidString,
                 "model": Self.modelObject(model, path: modelPath, textEncoderPath: textEncoderPath, lowMemory: request.lowMemory),
-                "params": Self.params(request, output: output, upcomingPrompts: upcomingPrompts, preview: preview),
+                "params": Self.params(request, family: model.family, output: output, upcomingPrompts: upcomingPrompts, preview: preview),
             ]
         case let .load(model, modelPath, textEncoderPath, lowMemory):
             ["cmd": "load", "model": Self.modelObject(model, path: modelPath, textEncoderPath: textEncoderPath, lowMemory: lowMemory)]
@@ -112,7 +112,7 @@ nonisolated enum WorkerCommand: Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func params(_ request: GenerationRequest, output: URL, upcomingPrompts: [String], preview: Bool) -> [String: Any] {
+    private static func params(_ request: GenerationRequest, family: ModelFamily, output: URL, upcomingPrompts: [String], preview: Bool) -> [String: Any] {
         var params: [String: Any] = [
             "prompt": request.prompt,
             "seed": request.seed,
@@ -127,7 +127,7 @@ nonisolated enum WorkerCommand: Sendable {
         if let negativePrompt = request.negativePrompt { params["negative_prompt"] = negativePrompt }
         if let frames = request.frames {
             params["frames"] = frames
-            let renderSize = request.size.ltxRenderSize
+            let renderSize = request.size.videoRenderSize(for: family)
             if renderSize != request.size {
                 params["width"] = renderSize.width
                 params["height"] = renderSize.height
@@ -159,6 +159,9 @@ nonisolated enum WorkerCommand: Sendable {
         // Several pictures go in order as "images", which the engine takes over "image".
         let pictures = request.referenceImages.map(HistoryStore.referenceURL).filter { FileManager.default.fileExists(atPath: $0.path) }
         if pictures.count > 1 { params["images"] = pictures.map(\.path) }
+        if let media = request.h3References {
+            params["references"] = media.map { HistoryStore.referenceURL($0).path }
+        }
         if let lastFrame = request.lastFrameImage {
             let url = HistoryStore.referenceURL(lastFrame)
             if FileManager.default.fileExists(atPath: url.path) { params["last_image"] = url.path }

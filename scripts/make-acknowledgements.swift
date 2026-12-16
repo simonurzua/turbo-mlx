@@ -50,6 +50,7 @@ func isApache(_ text: String) -> Bool {
 // The projects the ports follow: Engine/Licenses/<name>.txt.
 let ported: [(name: String, url: String, use: String)] = [
     ("mflux", "https://github.com/mflux-community/mflux", "the image families, module for module"),
+    ("minimax-h3-swift-mlx", "https://github.com/VincentGourbin/minimax-h3-swift-mlx", "MiniMax H3 FL2VA and its Q4 exporter"),
     ("ltx-2-mlx", "https://github.com/dgrauet/ltx-2-mlx", "LTX-2.3, video and sound"),
     ("SenseNova-U1", "https://github.com/OpenSenseNova/SenseNova-U1", "SenseNova-U1.5, from SenseTime's own code"),
     ("MOSS-Image", "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT", "MOSS-Image, from OpenMOSS's own pipeline"),

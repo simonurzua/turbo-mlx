@@ -33,6 +33,34 @@ let arguments = CommandLine.arguments.dropFirst()
 switch arguments.first ?? "serve" {
 case "serve":
     Server().run()
+case "export-h3-q4":
+    let flags = Set(arguments.dropFirst(2))
+    guard let path = arguments.dropFirst().first, !path.hasPrefix("--"),
+          flags.isSubset(of: ["--ref2va", "--transformer-only"]), arguments.count == flags.count + 2 else {
+        Emitter.shared.log("usage: turbo-engine export-h3-q4 <H3 Diffusers folder> [--ref2va] [--transformer-only]")
+        exit(2)
+    }
+    do {
+        Memory.cacheLimit = 512 << 20
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        let component = flags.contains("--ref2va") ? "transformer_ref" : "transformer"
+        guard FileManager.default.isReadableFile(atPath: folder.appending(path: "\(component)/config.json").path) else {
+            throw H3Error.modelNotFound("Missing \(component)/config.json in \(folder.path)")
+        }
+        if !flags.contains("--transformer-only") {
+            Emitter.shared.log("Exporting H3 vision tower (bf16)")
+            try H3WeightLoader.exportVision(modelDirectory: folder)
+            Memory.clearCache()
+            Emitter.shared.log("Exporting H3 text_encoder to mlx-prequantized/int4")
+            try H3WeightLoader.exportQ4(modelDirectory: folder, component: "text_encoder")
+            Memory.clearCache()
+        }
+        Emitter.shared.log("Exporting H3 \(component) to mlx-prequantized/int4")
+        try H3WeightLoader.exportQ4(modelDirectory: folder, component: component)
+    } catch {
+        Emitter.shared.log(error.localizedDescription)
+        exit(1)
+    }
 case "verify":
     guard let path = arguments.dropFirst().first else {
         Emitter.shared.log("usage: turbo-engine verify <fixture-folder> | verify --all [folder]")

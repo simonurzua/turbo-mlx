@@ -103,7 +103,9 @@ nonisolated struct ModelLocator: Sendable {
         if let tokenizer = family.tokenizerFile, !fileManager.fileExists(atPath: folder.appending(path: tokenizer).path) {
             return false
         }
+        let hasVisionExport = family.isH3 && hasFiles(["mlx-prequantized/int4/vision.safetensors"], in: folder)
         return family.components.allSatisfy { component in
+            if hasVisionExport && component == "text_encoder" { return true }
             let directory = folder.appending(path: component)
             guard let files = try? fileManager.contentsOfDirectory(atPath: directory.path) else { return false }
             let indexes = files.filter { $0.hasSuffix(".safetensors.index.json") }

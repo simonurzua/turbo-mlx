@@ -63,8 +63,8 @@ enum TimeEstimate {
 
         init(model: ModelDescriptor, size: PixelSize, steps: Int, guidance: Double, frames: Int?, references: [String],
              lastFrame: Bool = false, quality: Bool = false, gaussians: Int? = nil, songSeconds: Double? = nil) {
-            // A clip is made at sides of 64, larger than what is kept of it.
-            let made = model.family.media == .video ? size.ltxRenderSize : size
+            // Count the model's padded frame, including any pixels cropped before writing.
+            let made = model.family.media == .video ? size.videoRenderSize(for: model.family) : size
             let pixels = Double(made.width * made.height)
             cfg = model.supportsGuidance && guidance > 1
             if model.family.media == .audio, !model.family.isSong {
@@ -85,6 +85,12 @@ enum TimeEstimate {
                 // decode grows with the Gaussians, 262,144 a unit.
                 stepUnits = Array(repeating: 1, count: max(steps, 0))
                 decode = Double(gaussians ?? 262_144) / 262_144
+            } else if model.family.isH3 {
+                let frames = frames ?? 124
+                let latentFrames = (frames - 5) / 17 * 5 + 2
+                let tokens = pixels / 1024 * Double(latentFrames + references.count + (lastFrame ? 1 : 0))
+                stepUnits = Array(repeating: Self.attended(tokens) / 1000, count: max(steps, 0))
+                decode = pixels / 1_000_000 * Double(frames)
             } else if model.family.media == .video {
                 let frames = frames ?? 121
                 // 32 × 32 pixels and 8 frames per token (the first frame alone). The Quality
@@ -172,6 +178,8 @@ enum TimeEstimate {
         // 768 × 512 in 219 s without Save memory, against 206 s with it for the 4-bit one.
         case .ltx2 where model.id.contains("q8"): Rates(denoise: 5.4, decode: 0.28, fixed: 12, load: 5)
         case .ltx2: Rates(denoise: 5.3, decode: 0.28, fixed: 12, load: 5)
+        // Provisional total calibrated to the port's 960 × 544, 124-frame, 19-step int4 run (~91 min).
+        case .h3, .h3Ref: Rates(denoise: 8, decode: 1, fixed: 0, load: 0)
         // Not measured yet: LTX-2.3's rates, the same transformer and decoder.
         case .ltx25: Rates(denoise: 5.3, decode: 0.28, fixed: 12, load: 5)
         // 1280 × 1024 in 10 s, 2304 × 2304 in 41 s, 4096 × 4096 in 125 s (encode and decode 5, 20

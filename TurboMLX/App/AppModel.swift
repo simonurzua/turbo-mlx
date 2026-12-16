@@ -27,6 +27,7 @@ final class AppModel {
         case modelNotDownloaded
         case modelDownloading
         case missingReference
+        case invalidReferences(String)
         case emptyPrompt
         case emptyLyrics
         case upscaleTooLarge
@@ -58,6 +59,7 @@ final class AppModel {
             case .modelNotDownloaded: "Download the model to get started."
             case .modelDownloading: "Waiting for the download to finish."
             case .missingReference: "Add the picture to edit."
+            case .invalidReferences(let message): message
             case .emptyPrompt: "Write a prompt."
             case .emptyLyrics: "Write the lyrics, or turn on Instrumental."
             case .upscaleTooLarge: "Choose a smaller scale: at most 4096 × 4096 pixels."
@@ -117,6 +119,9 @@ final class AppModel {
                   previous.family != model.family
                     || previous.defaultSteps(quality: settings.fullPipeline(for: previous)) != model.defaultSteps(quality: settings.fullPipeline(for: model))
             else { return }
+            if model.family.isLTX, !previous.family.isLTX {
+                settings.videoSeconds = min(settings.videoSeconds.rounded(), GenerationSettings.videoDurations.upperBound)
+            }
             // Steps and guidance mean different things across families: start from the new defaults.
             let quality = settings.fullPipeline(for: model)
             settings.steps = model.defaultSteps(quality: quality)
@@ -336,7 +341,7 @@ final class AppModel {
         guard !started else { return }
         started = true
         history.load()
-        history.pruneReferences(keeping: [settings.referenceImage, settings.lastFrameImage].compactMap { $0 } + settings.moreReferenceImages)
+        history.pruneReferences(keeping: [settings.referenceImage, settings.lastFrameImage].compactMap { $0 } + settings.moreReferenceImages + settings.h3References)
         loraLibrary.refresh()
         // The models folder and local model folders before the engine, which inherits the access
         // they open.
@@ -593,7 +598,9 @@ final class AppModel {
     func removeCustomModel(_ model: ModelDescriptor) {
         guard !model.isBuiltIn else { return }
         cancelDownload(model)
-        if case .local(let path) = model.source { FolderAccess.forget(path) }
+        if case .local(let path) = model.source, !models.contains(where: { $0.id != model.id && $0.source == model.source }) {
+            FolderAccess.forget(path)
+        }
         models.removeAll { $0.id == model.id }
         saveCustomModels()
         if selectedModelID == model.id { selectedModelID = ModelCatalog.defaultModelID }
@@ -629,6 +636,12 @@ final class AppModel {
             return downloads.qualityProgress(model) != nil ? .qualityDownloading : .qualityNotDownloaded
         }
         if settings.autoDuration(for: model.family), !durationInstalled.contains(model.id) { return .durationFileMissing }
+        if model.family == .h3Ref {
+            if let issue = H3MediaKind.problem(settings.h3References) { return .invalidReferences(issue) }
+            if settings.h3References.contains(where: { !FileManager.default.isReadableFile(atPath: HistoryStore.referenceURL($0).path) }) {
+                return .invalidReferences("A reference is missing. Remove it or add it again.")
+            }
+        }
         if model.family.requiresReferenceImage, !hasReferenceImage(in: settings) { return .missingReference }
         if model.family.takesPrompt, settings.trimmedPrompt.isEmpty { return .emptyPrompt }
         if model.family.isSong, settings.songLyrics.isEmpty { return .emptyLyrics }
@@ -691,7 +704,7 @@ final class AppModel {
     /// it is refused, with the change that would make it fit.
     private func memoryBlocker(for model: ModelDescriptor, with settings: GenerationSettings) -> Blocker? {
         let size = settings.size(for: model.family)
-        let frames = model.family.media == .video ? settings.videoFrames
+        let frames = model.family.media == .video ? settings.videoFrames(for: model.family)
             : model.family.isSong ? Int(settings.songSeconds * 25)
             : model.family.media == .audio ? Int(settings.soundSeconds * 50) : nil
         // An image that starts from its picture reads it once, before the passes.
@@ -783,11 +796,12 @@ final class AppModel {
                 guidance: upscales ? 1 : settings.guidance,
                 transparentBackground: settings.transparentBackground && model.family.producesAlpha,
                 lowMemory: settings.lowMemory,
-                frames: isVideo ? settings.videoFrames : nil,
-                fps: isVideo ? settings.videoFrameRate : nil,
+                frames: isVideo ? settings.videoFrames(for: model.family) : nil,
+                fps: isVideo ? (model.family.isH3 ? 24 : settings.videoFrameRate) : nil,
                 autoDuration: isVideo && settings.autoDuration(for: model.family) ? true : nil,
                 referenceImage: references.first,
                 moreReferenceImages: references.count > 1 ? Array(references.dropFirst()) : nil,
+                h3References: model.family == .h3Ref ? settings.h3References : nil,
                 lastFrameImage: model.family.takesLastFrame ? lastFrame : nil,
                 upscale: upscales ? settings.upscale : nil,
                 softness: upscales ? settings.softness : nil,
@@ -1301,8 +1315,12 @@ final class AppModel {
         if isVideo, let frames = request.frames, let fps = request.fps, fps > 0 {
             updated.videoFrameRate = fps
             updated.videoAutoDuration = request.autoDuration ?? false
-            updated.videoSeconds = min(max((Double(frames - 1) / Double(fps)).rounded(), GenerationSettings.videoDurations.lowerBound),
-                                       GenerationSettings.videoDurations.upperBound)
+            if model?.family.isH3 == true {
+                updated.videoSeconds = Double(frames) / 24
+            } else {
+                updated.videoSeconds = min(max((Double(frames - 1) / Double(fps)).rounded(), GenerationSettings.videoDurations.lowerBound),
+                                           GenerationSettings.videoDurations.upperBound)
+            }
         }
         // A model that takes a reference image gets the generation's (all of them), or none; the
         // others leave it.
@@ -1319,6 +1337,7 @@ final class AppModel {
             if let strength = request.imageStrength { updated.imageChange = ((1 - strength) * 100).rounded() / 100 }
             if family.editsReference { updated.startsFromReference = request.imageStrength != nil }
         }
+        if model?.family == .h3Ref { updated.h3References = request.h3References ?? [] }
         if model?.family.takesLastFrame == true {
             updated.lastFrameImage = request.lastFrameImage.flatMap { name in
                 FileManager.default.fileExists(atPath: HistoryStore.referenceURL(name).path) ? name : nil

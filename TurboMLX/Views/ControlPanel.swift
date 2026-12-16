@@ -12,7 +12,9 @@ struct ControlPanel: View {
         @Bindable var app = app
         Form {
             if let model = app.selectedModel {
-                if model.family.takesReferenceImage {
+                if model.family == .h3Ref {
+                    H3ReferenceSection(names: $app.settings.h3References)
+                } else if model.family.takesReferenceImage {
                     ReferenceImageSection(settings: $app.settings)
                 }
                 if model.family.isUpscaler {
@@ -155,7 +157,7 @@ private struct ModelSelection: View {
                 id: model.id, name: model.shortName != model.name ? model.shortName : model.name,
                 badge: model.shortName != model.name ? model.memoryLabel : nil,
                 // Starting from a picture is an option of models made for text: they keep the text icon.
-                icon: ModelIcon.image(takesPicture: model.family.takesReferenceImage
+                icon: ModelIcon.image(takesPicture: model.family.takesReferenceImage || model.family == .h3Ref
                                           && (model.family.editsReference || !model.family.startsFromImage),
                                       installed: app.isInstalled(model)),
                 installed: app.isInstalled(model)
@@ -2118,51 +2120,62 @@ private struct ClipSection: View {
     var body: some View {
         let automatic = picksDuration && settings.videoAutoDuration
         Section("Clip") {
-            VStack(alignment: .leading, spacing: 6) {
-                Picker("Mode", selection: mode) {
-                    Text("Fast").tag(false)
-                    Text("Quality").tag(true)
+            if model.family.isH3 {
+                Picker("Duration at 24 fps", selection: Binding(
+                    get: { settings.videoFrames(for: .h3) },
+                    set: { settings.videoSeconds = Double($0) / 24 }
+                )) {
+                    ForEach(Array(stride(from: 124, through: 345, by: 17)), id: \.self) { count in
+                        Text("\(Double(count) / 24, specifier: "%.2f") s · \(count) frames").tag(count)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Mode", selection: mode) {
+                        Text("Fast").tag(false)
+                        Text("Quality").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    Text(settings.videoQuality
+                         ? "The full model, with guidance and a negative prompt: 30 steps of four passes each. Often truer to the prompt, with fewer flaws, but about ten times slower."
+                         : settings.isExperimentalVideo ? "The distilled model: 8 steps."
+                         : "The distilled model: 8 steps, a few minutes for 5 seconds.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if settings.videoQuality, !app.hasQualityFiles(model) {
+                        QualityFilesRow(model: model)
+                    }
+                }
+                if picksDuration {
+                    Toggle(isOn: $settings.videoAutoDuration) {
+                        Text("Duration from the prompt")
+                        Text("The model makes the clip as long as the prompt describes, from 1 second up to the longest set below.")
+                    }
+                }
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        Slider(value: $settings.videoSeconds, in: GenerationSettings.videoDurations, step: 1)
+                        Text(verbatim: "\(Int(settings.videoSeconds)) s")
+                            .monospacedDigit()
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                } label: {
+                    Text(automatic ? "Longest" : "Duration")
+                        .help(automatic
+                            ? "At most \(settings.videoFrames(for: model.family)) frames. Longer clips take longer and need more memory."
+                            : "\(settings.videoFrames(for: model.family)) frames. Longer clips take longer and need more memory.")
+                }
+                Picker("Frame rate", selection: $settings.videoFrameRate) {
+                    ForEach(GenerationSettings.videoFrameRates, id: \.self) { rate in
+                        Text(verbatim: "\(rate) fps").tag(rate)
+                    }
                 }
                 .pickerStyle(.segmented)
-                Text(settings.videoQuality
-                     ? "The full model, with guidance and a negative prompt: 30 steps of four passes each. Often truer to the prompt, with fewer flaws, but about ten times slower."
-                     : settings.isExperimentalVideo ? "The distilled model: 8 steps."
-                     : "The distilled model: 8 steps, a few minutes for 5 seconds.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if settings.videoQuality, !app.hasQualityFiles(model) {
-                    QualityFilesRow(model: model)
-                }
             }
-            if picksDuration {
-                Toggle(isOn: $settings.videoAutoDuration) {
-                    Text("Duration from the prompt")
-                    Text("The model makes the clip as long as the prompt describes, from 1 second up to the longest set below.")
-                }
-            }
-            LabeledContent {
-                HStack(spacing: 6) {
-                    Slider(value: $settings.videoSeconds, in: GenerationSettings.videoDurations, step: 1)
-                    Text(verbatim: "\(Int(settings.videoSeconds)) s")
-                        .monospacedDigit()
-                        .frame(width: 34, alignment: .trailing)
-                }
-            } label: {
-                Text(automatic ? "Longest" : "Duration")
-                    .help(automatic
-                        ? "At most \(settings.videoFrames) frames. Longer clips take longer and need more memory."
-                        : "\(settings.videoFrames) frames. Longer clips take longer and need more memory.")
-            }
-            Picker("Frame rate", selection: $settings.videoFrameRate) {
-                ForEach(GenerationSettings.videoFrameRates, id: \.self) { rate in
-                    Text(verbatim: "\(rate) fps").tag(rate)
-                }
-            }
-            .pickerStyle(.segmented)
             // Beyond about five seconds at 24 fps and the default resolution (768 × 512 or 832 × 512).
             // The large sizes have their own warning, under Resolution.
-            if settings.videoSize.megapixels * Double(settings.videoFrames) > 55, !settings.isExperimentalVideo {
+            if settings.videoSize.megapixels * Double(settings.videoFrames(for: model.family)) > 55, !settings.isExperimentalVideo {
                 Label("Longer and larger clips take much more time and memory.", systemImage: "tortoise")
                     .font(.caption)
                     .foregroundStyle(.orange)
@@ -2270,7 +2283,7 @@ private struct FormatSection: View {
                 .pickerStyle(.menu)
                 SizeRows(settings: $settings, family: family)
                 if settings.isExperimentalVideo {
-                    Label("Experimental: far larger than the sizes LTX was made for. Each clip takes very long, and a long one may not finish. Start from 1 second.",
+                    Label(family.isH3 ? "Experimental size. For a first H3 test, use 960 × 544 or smaller." : "Experimental: far larger than the sizes LTX was made for. Each clip takes very long, and a long one may not finish. Start from 1 second.",
                           systemImage: "flask")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -2659,7 +2672,7 @@ private struct SizeRows: View {
         let size = settings.size(for: family)
         LabeledContent(video ? "Clip" : "Image") {
             Text(verbatim: video
-                ? "\(size.width) × \(size.height) px · \(settings.videoFrames) frames"
+                ? "\(size.width) × \(size.height) px · \(settings.videoFrames(for: family)) frames"
                 : "\(size.width) × \(size.height) px · \(size.megapixels.formatted(.number.precision(.fractionLength(1)))) MP")
                 .monospacedDigit()
         }
@@ -2739,6 +2752,8 @@ private struct MemoryRows: View {
             "Frees the text encoder (about 9 GB) once the prompt is read. A prompt that was not in the queue yet loads it again, in place of the transformer."
         case .senseNova:
             "Frees the half of the model that reads the prompt (about 6 GB) once it is read: about 6 GB instead of 11 GB. A prompt that was not in the queue yet loads it again, in place of the other half."
+        case .h3, .h3Ref:
+            "H3 releases each stage before loading the next. Save memory also limits the MLX buffer cache."
         case .ltx2:
             "Frees Gemma and the text connector (about 14 GB) once the prompt is read, and the transformer before the clip is decoded. A prompt that was not in the queue yet loads them again."
         case .ltx25:
@@ -2938,7 +2953,7 @@ private struct GenerateBar: View {
             wideButton("\(app.settings.trimmedPrompt.isEmpty ? "Download" : "Download and Generate") · \(Format.bytes(ModelFamily.durationFileBytes))",
                        systemImage: "arrow.down.circle") { app.downloadAndGenerate() }
                 .disabled(model?.repo == nil)
-        case .noModel, .missingReference, .emptyPrompt, .emptyLyrics, .upscaleTooLarge, .notEnoughMemory, .loraMissing, .loraMismatch,
+        case .noModel, .missingReference, .invalidReferences, .emptyPrompt, .emptyLyrics, .upscaleTooLarge, .notEnoughMemory, .loraMissing, .loraMismatch,
              .drawThingsLoRA, .appNotRunning, .writingPrompt, .describingPicture:
             wideButton(generateTitle, systemImage: generateSymbol, note: note) {}
                 .disabled(true)
@@ -2964,8 +2979,8 @@ private struct GenerateBar: View {
 
     /// With the settings as they are now, for all the images or clips the button would queue.
     private var estimate: TimeEstimate.Result? {
-        // Draw Things' times are its own.
-        guard let model = app.selectedModel, model.family.runsInEngine else { return nil }
+        // Ref2VA cost depends on the input clips and their soundtracks, not just output size.
+        guard let model = app.selectedModel, model.family.runsInEngine, model.family != .h3Ref else { return nil }
         let settings = app.settings
         // An image that starts from the picture skips its first steps, and reads it only once.
         let strength = model.family.takesReferenceImage ? settings.imageStrength(for: model.family) : nil
@@ -2977,7 +2992,7 @@ private struct GenerateBar: View {
                     model.stepRange(quality: settings.fullPipeline(for: model)).upperBound),
                 imageStrength: strength),
             guidance: settings.guidance,
-            frames: model.family.media == .video ? settings.videoFrames : nil,
+            frames: model.family.media == .video ? settings.videoFrames(for: model.family) : nil,
             references: strength == nil ? settings.referenceImages(for: model.family) : [],
             lastFrame: model.family.takesLastFrame && settings.lastFrameImage != nil,
             lowMemory: settings.lowMemory,
