@@ -206,7 +206,7 @@ with the arguments below.
 
 ## MiniMax H3 Q4
 
-Experimental local families `minimax-h3-fl2va` and `minimax-h3-ref2va`, based on
+Experimental families `minimax-h3-fl2va` and `minimax-h3-ref2va`, based on
 [Vincent Gourbin's Swift port](https://github.com/VincentGourbin/minimax-h3-swift-mlx/tree/b5c90faf04d222c1bb7e2cd973f69dd2a3b65259).
 Real-checkpoint quality, timing and peak memory remain unverified in Turbo. The
 [port's benchmark](https://github.com/VincentGourbin/minimax-h3-swift-mlx/blob/b5c90faf04d222c1bb7e2cd973f69dd2a3b65259/docs/knowledge/benchmarks/quantization-2026-08.md)
@@ -246,7 +246,10 @@ The runtime folder needs the following files. For Ref2VA replace `transformer` w
   the original `vae/` and `audio_vae/` configs and weights. The image encoder and the
   video and audio decoders run in their respective floating-point precisions.
 
-Choose **Add Model… → Local Folder → MiniMax H3 FL2VA Q4** and select the root containing these
+In the app, select **MiniMax H3 FL2VA Q4** in the model list and download it: the app fetches
+the official bf16 folders from `MiniMaxAI/MiniMax-H3` and runs this exporter on the download
+before the model counts as installed. A folder prepared by hand can instead be added with
+**Add Model… → Local Folder → MiniMax H3 FL2VA Q4**, selecting the root containing these
 folders. The command line also accepts the root directly. A first real test can use
 
 ```bash
@@ -263,7 +266,8 @@ Durations snap to the nearest valid `17n + 5` frames within 5–15 seconds at 24
 
 ### Ref2VA with images, movies and sound
 
-In **Add Model… → Local Folder** choose **MiniMax H3 Ref2VA Q4**. The root can be the
+Select **MiniMax H3 Ref2VA Q4** in the model list (its download shares the FL2VA snapshot),
+or add a prepared folder with **Add Model… → Local Folder → MiniMax H3 Ref2VA Q4**. The root can be the
 same as FL2VA. Use the References section to add files or history results. Arrange them
 before writing the prompt. The app copies each source into its References folder to keep
 the order and the full media available for replay. The command line selects Ref2VA when

@@ -21,6 +21,7 @@ import TurboEngineCore
             var options = GenerateOptions(model: model.id)
             if model.family.takesPrompt { options.prompt = "a lighthouse at dusk" }
             if model.family.requiresReferenceImage { options.images = ["/tmp/picture.png"] }
+            if model.family == .h3Ref { options.references = ["/tmp/picture.png"] }
             if model.family.isSong { options.instrumental = true }
             let plan = try GenerationPlan(options: options, model: model, memory: 128, pictureSize: { _ in PixelSize(width: 1024, height: 768) })
             let output = URL(fileURLWithPath: "/tmp/out.\(plan.fileExtension)")

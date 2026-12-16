@@ -36,9 +36,10 @@ nonisolated enum MemoryEstimate {
     /// model is not measured. `references`: the megapixels of the reference images, as the model reads them.
     static func peak(model: ModelDescriptor, size: PixelSize, frames: Int?, references: Double = 0, lowMemory: Bool,
                      memory: Double = installedGigabytes) -> Double? {
-        if model.family.isH3, case .local(let path) = model.source {
+        if model.family.isH3, let folder = ModelLocator().installedLocation(of: model) {
             // A lower bound only. The port materializes each complete Q4 component in turn.
-            let directory = URL(fileURLWithPath: path).appending(path: "mlx-prequantized/int4")
+            // A catalog H3's folder is its download's snapshot, Q4 exports beside the bf16 files.
+            let directory = folder.appending(path: "mlx-prequantized/int4")
             let sizes = [model.family.h3Transformer, "text_encoder"].compactMap { name in
                 try? directory.appending(path: name + ".safetensors").resourceValues(forKeys: [.fileSizeKey]).fileSize
             }

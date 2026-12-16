@@ -24,8 +24,9 @@ says what each model is good at, from the Turbo MLX README.
 | `MOSS-SoundEffect-v2.0-bf16` | sound | 16 GB | 8.4 GB | up to 30 s of sound effects or ambience (no music, no speech) |
 | `Idol-MLX-Serve-8bit` | 3D (GLB) | 16 GB | 3 GB | a 3D object from one picture of one object on a plain background |
 
-**Local experiment** · MiniMax H3 accepts a prepared Swift Q4 folder path outside the download
-catalog. FL2VA uses `--image` and `--last-image` for the first and last frames. Ref2VA uses
+**Experimental** · MiniMax H3 FL2VA and Ref2VA Q4 are in the download catalog (144 GB bf16,
+exported to Q4 on this Mac after downloading); a prepared Swift Q4 folder path also works.
+FL2VA uses `--image` and `--last-image` for the first and last frames. Ref2VA uses
 `--reference FILE` once per input in prompt order and needs the distinct `transformer_ref` export.
 Use one mode per request. Up to 9 images, 3 videos and 3 audio files, 12 total, including an
 image or video. A movie with sound contributes an audio label before its video label. Both models

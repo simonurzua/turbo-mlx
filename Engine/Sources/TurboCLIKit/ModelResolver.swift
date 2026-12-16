@@ -7,8 +7,10 @@ extension ModelCatalog {
 
 extension ModelDescriptor {
     /// The repository's name without its owner (`z-image-turbo-mflux-q4`): enough on the command line.
+    /// The two H3 entries share one repository, so theirs is the family's name (`minimax-h3-fl2va`).
     var shortID: String {
-        id.split(separator: "/").last.map(String.init) ?? id
+        if family.isH3 { return family.rawValue }
+        return id.split(separator: "/").last.map(String.init) ?? id
     }
 }
 

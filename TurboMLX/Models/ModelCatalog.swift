@@ -276,7 +276,16 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
         case .mossSoundEffect:
             return weights + ["README.md", "model_index.json", "mlx/*.safetensors", "transformer/config.json", "vae/config.json",
                               "scheduler/*.json", "tokenizer/*"]
-        case .h3, .h3Ref, .drawThings: return []
+        // The official repo's top-level bf16 diffusers folders. The int4 Q4 files the engine
+        // reads are exported from them in the snapshot after the download (`DownloadCenter`).
+        case .h3, .h3Ref:
+            let transformer = h3Transformer
+            return ["LICENSE", "README.md", "model_index.json", "tokenizer/*",
+                    "text_encoder/*.safetensors", "text_encoder/*.json",
+                    "vae/*.safetensors", "vae/*.json",
+                    "audio_vae/*.safetensors", "audio_vae/*.json",
+                    "\(transformer)/*.safetensors", "\(transformer)/*.json"]
+        case .drawThings: return []
         }
     }
 
@@ -338,7 +347,9 @@ nonisolated struct ModelDescriptor: Identifiable, Hashable, Codable, Sendable {
     /// A repo id or a folder path.
     var id: String {
         switch source {
-        case .huggingFace(let repo): repo
+        // The two H3 entries share one repository, so Ref2VA's id carries its family like a
+        // local folder's does.
+        case .huggingFace(let repo): family == .h3Ref ? "minimax-h3-ref2va:" + repo : repo
         case .local(let path): family == .h3Ref ? "minimax-h3-ref2va:" + path : path
         case .drawThings(let id): id
         }
@@ -639,6 +650,35 @@ enum ModelCatalog {
             qualitySizeBytes: 11_320_034_990,
             license: "LTX-2 Community",
             recommendedMemoryGB: 32,
+            isBuiltIn: true
+        ),
+        // MiniMax H3 (MiniMax-H3 Community License): the official bf16 diffusers repository. The
+        // engine reads only the Swift port's int4 Q4 exports, so the bundled turbo-engine makes
+        // them in the download's snapshot on this Mac (`DownloadCenter.exportH3`); the int4
+        // transformer alone is about 19 GB resident (the port's benchmark), each stage loads and
+        // releases in turn, and the real checkpoint's peak memory is still unmeasured: start
+        // with Save memory on a small canvas. The two entries share one snapshot: each download
+        // adds its own transformer to it.
+        ModelDescriptor(
+            name: "MiniMax H3 FL2VA Q4 · 36 GB RAM",
+            detail: "MiniMax's video model with sound: a clip from a prompt, or from first and last pictures. Downloads the bf16 checkpoint (144 GB) and exports it to Q4 on this Mac.",
+            family: .h3,
+            source: .huggingFace(repo: "MiniMaxAI/MiniMax-H3"),
+            revision: "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+            sizeBytes: 144_036_353_946,
+            license: "MiniMax-H3 Community License",
+            recommendedMemoryGB: 36,
+            isBuiltIn: true
+        ),
+        ModelDescriptor(
+            name: "MiniMax H3 Ref2VA Q4 · 36 GB RAM",
+            detail: "MiniMax's reference video model with sound: ordered pictures, videos and sound as references (<Picture 1>, <Video 1>, <Audio 1>). Downloads the bf16 checkpoint (144 GB) and exports it to Q4 on this Mac.",
+            family: .h3Ref,
+            source: .huggingFace(repo: "MiniMaxAI/MiniMax-H3"),
+            revision: "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+            sizeBytes: 144_036_353_946,
+            license: "MiniMax-H3 Community License",
+            recommendedMemoryGB: 36,
             isBuiltIn: true
         ),
         ModelDescriptor(

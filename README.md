@@ -235,9 +235,11 @@ an ambience, MOSS-SoundEffect: describe what makes the sound, where, and how it 
 More checkpoints of the same families can be added from **⋯ → Add Model…** (a Hugging Face
 repository or a local folder; for Klein you can pick the 4B, 9B or base variant).
 
-**Experimental local video models** · MiniMax H3 FL2VA Q4 accepts a first and a last picture.
+**Experimental video models** · MiniMax H3 FL2VA Q4 accepts a first and a last picture.
 MiniMax H3 Ref2VA Q4 takes ordered images, videos and sound as references.
-Use **Add Model…** with a local [Swift Q4 export](Engine/README.md#minimax-h3-q4).
+Both are in the model list: downloading one fetches MiniMax's bf16 checkpoint (144 GB) and
+exports it to [Swift Q4](Engine/README.md#minimax-h3-q4) on this Mac; a prepared local export
+can still be added with **Add Model…**.
 The integration has been tested with reduced synthetic weights. Full-size quality and peak memory
 still need verification.
 

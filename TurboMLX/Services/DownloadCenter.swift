@@ -47,6 +47,7 @@ final class DownloadCenter {
     nonisolated enum Problem: LocalizedError {
         case notEnoughSpace(needed: Int64, free: Int64)
         case incomplete(family: String)
+        case exportFailed(String)
 
         var errorDescription: String? {
             switch self {
@@ -54,6 +55,8 @@ final class DownloadCenter {
                 "It needs \(Self.bytes(needed)) more, but only \(Self.bytes(free)) are free. Free up some space and try again: what was already downloaded is kept."
             case .incomplete(let family):
                 "The files arrived, but they don’t make a complete \(family) model: the repository may not be in mflux format."
+            case .exportFailed(let detail):
+                "It downloaded, but exporting it to Q4 on this Mac failed: \(detail)"
             }
         }
 
@@ -91,9 +94,13 @@ final class DownloadCenter {
                     listings.append((part, try await part.downloader.list(matching: part.patterns)))
                 }
                 self?.update(model, total: listings.reduce(0) { $0 + $1.listing.totalBytes })
-                try Self.checkSpace(for: listings.reduce(0) { $0 + $1.part.downloader.bytesMissing(from: $1.listing) },
+                // H3's Q4 export lands beside the bf16 files it was made from: about 40 GB more
+                // (the int4 transformer and text encoder), counted before anything downloads.
+                let exportHeadroom: Int64 = model.family.isH3 ? Int64(40) << 30 : 0
+                try Self.checkSpace(for: listings.reduce(0) { $0 + $1.part.downloader.bytesMissing(from: $1.listing) } + exportHeadroom,
                                     in: hubCache)
                 var done: Int64 = 0
+                var snapshot: URL?
                 for (part, listing) in listings {
                     let base = done
                     if let companion = part.companion {
@@ -102,10 +109,19 @@ final class DownloadCenter {
                     }
                     defer { if let companion = part.companion { self?.companionsInFlight.remove(companion) } }
                     // Its own weak capture: the Sendable closure may not read the task's `self` var.
-                    _ = try await part.downloader.download(listing) { [weak self] bytes in
+                    let folder = try await part.downloader.download(listing) { [weak self] bytes in
                         Task { @MainActor [weak self] in self?.update(model, bytes: base + bytes) }
                     }
+                    if snapshot == nil { snapshot = folder }
                     done += listing.totalBytes
+                }
+                // H3 downloads as bf16 diffusers folders, which the engine does not read: the
+                // bundled engine exports their int4 Q4 components in the snapshot first. A
+                // snapshot that already holds them (the other H3 entry's download made them)
+                // is recognized complete and skips the exporter.
+                if model.family.isH3, locator.installedLocation(of: model) == nil {
+                    guard let snapshot else { throw Problem.incomplete(family: model.family.displayName) }
+                    try await Self.exportH3(snapshot, ref2va: model.family == .h3Ref)
                 }
                 // Files renamed upstream, or a repository added by hand that is not an mflux
                 // checkpoint, would otherwise end in silence, with the model still not downloaded.
@@ -118,6 +134,44 @@ final class DownloadCenter {
             self?.finished(model)
         }
         awake.isOn = true
+    }
+
+    /// Runs the bundled engine's H3 Q4 exporter on a downloaded snapshot: the int4
+    /// transformer (or transformer_ref) and text encoder the engine reads, written under
+    /// `mlx-prequantized/int4/` beside the bf16 files they came from. When the snapshot
+    /// already holds the shared text and vision exports (the other H3 entry made them),
+    /// only the transformer is exported. Runs detached: it takes as long as it takes, and
+    /// cancelling the download does not kill an export already under way.
+    private static func exportH3(_ folder: URL, ref2va: Bool) async throws {
+        guard let engine = BackendController.engineURL else {
+            throw Problem.exportFailed("the bundled engine is missing from this copy of Turbo MLX")
+        }
+        let int4 = folder.appending(path: "mlx-prequantized/int4")
+        let sharedExported = FileManager.default.fileExists(atPath: int4.appending(path: "text_encoder.safetensors").path)
+            && FileManager.default.fileExists(atPath: int4.appending(path: "vision.safetensors").path)
+        var arguments = ["export-h3-q4", folder.path]
+        if ref2va { arguments.append("--ref2va") }
+        if sharedExported { arguments.append("--transformer-only") }
+        let result = await Task.detached(priority: .userInitiated) { () -> (status: Int32, log: String) in
+            let process = Process()
+            process.executableURL = engine
+            process.arguments = arguments
+            let errors = Pipe()
+            process.standardError = errors
+            process.standardOutput = FileHandle.nullDevice
+            do {
+                try process.run()
+            } catch {
+                return (1, error.localizedDescription)
+            }
+            let log = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            process.waitUntilExit()
+            return (process.terminationStatus, log)
+        }.value
+        guard result.status == 0 else {
+            let lines = result.log.split(separator: "\n", omittingEmptySubsequences: true).suffix(2)
+            throw Problem.exportFailed(lines.isEmpty ? "exit code \(result.status)" : lines.joined(separator: " "))
+        }
     }
 
     func cancel(_ model: ModelDescriptor) {
