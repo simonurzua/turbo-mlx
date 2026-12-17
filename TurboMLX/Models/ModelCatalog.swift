@@ -129,10 +129,10 @@ nonisolated enum ModelFamily: String, Codable, Hashable, Sendable, CaseIterable 
     /// A second image, the frame a clip ends on (LTX or H3), with or without the first.
     var takesLastFrame: Bool { isLTX || self == .h3 }
 
-    /// The FL2VA VAE decodes 17n + 5 frames. Keep the rounded result within 5–15 s.
+    /// The H3 VAE decodes 17n + 5 frames. The closest count to 1 s is 22 frames.
     static func h3Frames(seconds: Double) -> Int {
-        let chunks = ((min(15, max(5, seconds)) * 24 - 5) / 17).rounded()
-        return min(20, max(7, Int(chunks))) * 17 + 5
+        let chunks = ((min(15, max(1, seconds)) * 24 - 5) / 17).rounded()
+        return min(20, max(1, Int(chunks))) * 17 + 5
     }
 
     /// Qwen-Image Edit only edits, SeedVR2 only upscales and Idol makes an object of the picture: they need it.

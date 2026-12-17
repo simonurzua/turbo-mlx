@@ -19,11 +19,11 @@ import Testing
         }
         let captured = Captured(), backend = FakeBackend(), fetcher = FakeFetcher()
         let args = ["generate", root.path, "a sunset", "--image", root.appending(path: "first.png").path,
-                    "--last-image", root.appending(path: "last.png").path, "--duration", "5", "--yes"]
+                    "--last-image", root.appending(path: "last.png").path, "--duration", "1", "--yes"]
         let code = run(args, environment(scratch), backend: backend, fetcher: fetcher, captured: captured)
         #expect(code == 0, "\(captured.err)")
         let params = try #require(backend.commands.first?["params"] as? [String: Any])
-        #expect(params["frames"] as? Int == 124)
+        #expect(params["frames"] as? Int == 22)
         #expect(params["fps"] as? Double == 24)
         #expect((params["image"] as? String)?.hasSuffix("first.png") == true)
         #expect((params["last_image"] as? String)?.hasSuffix("last.png") == true)

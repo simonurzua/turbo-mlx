@@ -398,7 +398,7 @@ public final class H3Pipeline {
         let duration = Double(numFrames) / Double(H3Constants.fps)
         if !(H3Constants.minDuration...H3Constants.maxDuration).contains(duration) {
             throw H3Error.invalidInput(
-                "Duration \(duration)s outside 5-15 s (frames snapped to \(numFrames)).")
+                "Duration \(duration)s outside 22/24-15 s (frames snapped to \(numFrames)).")
         }
         let latentFrames = try H3Geometry.videoLatentNumFrames(numFrames)
         let spatialRatio = 16

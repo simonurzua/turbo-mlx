@@ -25,7 +25,7 @@ public enum H3Constants {
     public static let canvasMultiple = 32
     public static let minAspectRatio = 0.25
     public static let maxAspectRatio = 4.0
-    public static let minDuration = 5.0
+    public static let minDuration = 22.0 / 24.0
     public static let maxDuration = 15.0
 
     // The video VAE encodes 17 pixel frames per chunk into 5 latent frames (drops 3 trailing).

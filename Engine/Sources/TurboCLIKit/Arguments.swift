@@ -439,7 +439,7 @@ extension Arguments {
               --lora FILE [--lora-scale X]  (up to 3, each --lora followed by its own scale)
             Clips, songs, sound effects, 3D:
               --duration SECONDS  --fps 24|25|30  --auto-duration (LTX-2.5)  --quality (LTX)
-              For H3 use a local Q4 export folder as MODEL (5–15 seconds, 24 fps).
+              For H3 use a local Q4 export folder as MODEL (1–15 seconds, 24 fps; nearest 17n + 5 frames).
               --reference FILE         H3 Ref2VA only. Repeat in prompt order for up to 9 images,
                                        3 videos and 3 audio files (12 total, at least one visual).
                                        Use --image and --last-image separately for FL2VA.

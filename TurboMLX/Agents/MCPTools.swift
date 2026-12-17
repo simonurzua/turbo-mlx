@@ -72,7 +72,7 @@ enum MCPTools {
                     "guidance": ["type": "number", "description": "1 to 7, for the models list_models gives a guidance, and LTX's quality mode."],
                     "seed": ["type": "integer", "description": "0 to 4294967295; random if left out. Several results take consecutive seeds."],
                     "count": ["type": "integer", "description": "How many to make, 1 to 8, each its own job. 1 if left out."],
-                    "duration": ["type": "number", "description": "Seconds: a clip's length (H3 5 to 15 at 24 fps, LTX 1 to 10), a song's longest (10 to 360), a sound's (0.5 to 30)."],
+                    "duration": ["type": "number", "description": "Seconds: a clip's length (H3 1 to 15 at 24 fps, LTX 1 to 10), a song's longest (10 to 360), a sound's (0.5 to 30)."],
                     "auto_duration": ["type": "boolean", "description": "Clips, for the models that list it: the model makes the clip as long as the prompt describes, up to duration."],
                     "fps": ["type": "integer", "description": "Clips: \(GenerationSettings.videoFrameRates.map(String.init).joined(separator: ", ")) frames a second. \(GenerationSettings().videoFrameRate) if left out."],
                     "lyrics": ["type": "string", "description": "A song's lyrics, section tags such as [verse] and [chorus] on lines of their own."],
@@ -430,7 +430,7 @@ enum MCPTools {
         if let count = integer(arguments, "count") { settings.batchCount = min(max(count, 1), GenerationSettings.maxBatch) }
         if let duration = number(arguments, "duration") {
             if family.isH3 {
-                guard (5...15).contains(duration) else { throw MCPToolError("H3 duration must be 5 to 15 seconds.") }
+                guard (1...15).contains(duration) else { throw MCPToolError("H3 duration must be 1 to 15 seconds.") }
                 settings.videoSeconds = duration
             } else {
                 settings.videoSeconds = min(max(duration, GenerationSettings.videoDurations.lowerBound), GenerationSettings.videoDurations.upperBound)

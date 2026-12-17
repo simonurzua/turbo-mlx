@@ -261,8 +261,8 @@ build/bin/turbo generate "$H3" "A red ball rolls from left to right across a tab
 Each endpoint is optional. The images condition both the prompt and the video latents.
 Check the decoded ends against both inputs and repeat with the pictures swapped and the
 same seed. The engine does not paste either image over the result.
-Durations snap to the nearest valid `17n + 5` frames within 5–15 seconds at 24 fps
-(124–345 frames). Turbo counts transformer calls, so 19 steps use 20 sigma points.
+Durations snap to the nearest valid `17n + 5` frames within the requested 1–15 seconds at 24 fps
+(22–345 frames; the shortest is 0.92 s). Turbo counts transformer calls, so 19 steps use 20 sigma points.
 
 ### Ref2VA with images, movies and sound
 

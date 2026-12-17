@@ -86,7 +86,9 @@ import Testing
         }
         options.duration = 15
         #expect(try plan().frames == 345)
-        options.duration = 4
+        options.duration = 1
+        #expect(try plan().frames == 22)
+        options.duration = 0.5
         #expect(throws: CLIError.self) { try plan() }
         options.duration = 5
         options.fps = 30

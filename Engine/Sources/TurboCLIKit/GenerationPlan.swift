@@ -200,7 +200,7 @@ struct GenerationPlan {
 
         if family.isH3 {
             let seconds = options.duration ?? Self.defaultVideoSeconds
-            guard (5.0...15.0).contains(seconds) else { throw CLIError.usage("H3 requires --duration 5 to 15 seconds") }
+            guard (1.0...15.0).contains(seconds) else { throw CLIError.usage("H3 requires --duration 1 to 15 seconds") }
             guard options.fps ?? 24 == 24 else { throw CLIError.usage("H3 requires --fps 24") }
             fps = 24
             frames = ModelFamily.h3Frames(seconds: seconds)

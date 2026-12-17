@@ -2125,7 +2125,7 @@ private struct ClipSection: View {
                     get: { settings.videoFrames(for: .h3) },
                     set: { settings.videoSeconds = Double($0) / 24 }
                 )) {
-                    ForEach(Array(stride(from: 124, through: 345, by: 17)), id: \.self) { count in
+                    ForEach(Array(stride(from: 22, through: 345, by: 17)), id: \.self) { count in
                         Text("\(Double(count) / 24, specifier: "%.2f") s · \(count) frames").tag(count)
                     }
                 }

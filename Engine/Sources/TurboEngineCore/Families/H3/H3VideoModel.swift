@@ -39,9 +39,9 @@ final class H3VideoModel: VideoFamilyModel {
 
     static func frameCount(_ request: FamilyRequest) throws -> Int {
         let frames = request.frames ?? 124
-        guard request.fps ?? 24 == 24, (120...360).contains(frames),
+        guard request.fps ?? 24 == 24, (22...360).contains(frames),
               try H3Geometry.alignNumFrames(frames) == frames else {
-            throw H3Error.invalidInput("H3 requires 24 fps and 17n + 5 frames between 5 and 15 seconds.")
+            throw H3Error.invalidInput("H3 requires 24 fps and 17n + 5 frames between 22 and 360 frames.")
         }
         return frames
     }
