@@ -118,19 +118,21 @@ final class H3VideoDecoderAttention: Module {
     }
 }
 
-/// diffusers FeedForward(mult=4, activation="swiglu", bias=true): proj -> x * silu(gate) -> out.
+/// The native VAE stores [gate, value], while Diffusers stores [value, gate].
 final class H3VideoDecoderFeedForward: Module {
+    let gateFirst: Bool
     @ModuleInfo(key: "proj") var proj: Linear
     @ModuleInfo(key: "out") var out: Linear
 
-    init(dim: Int, mult: Int) {
+    init(dim: Int, mult: Int, gateFirst: Bool = false) {
+        self.gateFirst = gateFirst
         _proj.wrappedValue = Linear(dim, dim * mult * 2, bias: true)
         _out.wrappedValue = Linear(dim * mult, dim, bias: true)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         let split = proj(x).split(parts: 2, axis: -1)
-        return out(split[0] * silu(split[1]))
+        return out(gateFirst ? silu(split[0]) * split[1] : split[0] * silu(split[1]))
     }
 }
 
@@ -143,12 +145,12 @@ final class H3VideoDecoderBlock: Module {
     @ModuleInfo(key: "ff") var ff: H3VideoDecoderFeedForward
     @ParameterInfo(key: "scale2") var scale2: MLXArray
 
-    init(dim: Int, heads: Int, headDim: Int, ffnMult: Int, eps: Float) {
+    init(dim: Int, heads: Int, headDim: Int, ffnMult: Int, eps: Float, gateFirst: Bool = false) {
         _norm1.wrappedValue = RMSNorm(dimensions: dim, eps: eps)
         _attn.wrappedValue = H3VideoDecoderAttention(dim: dim, heads: heads, headDim: headDim, eps: eps)
         _scale1.wrappedValue = MLXArray.zeros([dim])
         _norm2.wrappedValue = RMSNorm(dimensions: dim, eps: eps)
-        _ff.wrappedValue = H3VideoDecoderFeedForward(dim: dim, mult: ffnMult)
+        _ff.wrappedValue = H3VideoDecoderFeedForward(dim: dim, mult: ffnMult, gateFirst: gateFirst)
         _scale2.wrappedValue = MLXArray.zeros([dim])
     }
 
@@ -178,7 +180,7 @@ final class H3VideoViTDecoder: Module {
     @ModuleInfo(key: "norm_out") var normOut: LayerNorm
     @ModuleInfo(key: "proj_out") var projOut: Linear
 
-    init(config: H3VideoVAEConfig) {
+    init(config: H3VideoVAEConfig, gateFirst: Bool = false) {
         self.config = config
         dim = config.decoderNumAttentionHeads * config.decoderAttentionHeadDim
         rotaryDim = Int(Float(config.decoderAttentionHeadDim) * config.decoderRopeDimRatio)
@@ -192,7 +194,8 @@ final class H3VideoViTDecoder: Module {
                 heads: config.decoderNumAttentionHeads,
                 headDim: config.decoderAttentionHeadDim,
                 ffnMult: config.decoderFfnMult,
-                eps: config.decoderNormEps
+                eps: config.decoderNormEps,
+                gateFirst: gateFirst
             )
         }
         _normOut.wrappedValue = LayerNorm(dimensions: dim, eps: config.decoderNormEps)
@@ -295,7 +298,8 @@ public final class H3VideoVAE: Module {
 
     /// - Parameter includeDecoder: the ViT decoder is ~5B parameters. The fl2va keyframe stage
     ///   only encodes, so it builds the VAE without it and skips a ~10 GB read.
-    public init(config: H3VideoVAEConfig, includeEncoder: Bool = false, includeDecoder: Bool = true) {
+    public init(config: H3VideoVAEConfig, includeEncoder: Bool = false, includeDecoder: Bool = true,
+                gateFirst: Bool = false) {
         self.config = config
         let ratio = config.temporalCompressionRatio
         framePrePadding = (ratio - config.clipLength % ratio) % ratio
@@ -305,7 +309,7 @@ public final class H3VideoVAE: Module {
 
         _postQuantConv.wrappedValue = includeDecoder
             ? Linear(config.latentChannels, config.latentChannels, bias: true) : nil
-        _decoder.wrappedValue = includeDecoder ? H3VideoViTDecoder(config: config) : nil
+        _decoder.wrappedValue = includeDecoder ? H3VideoViTDecoder(config: config, gateFirst: gateFirst) : nil
         _quantConv.wrappedValue = includeEncoder
             ? Linear(2 * config.latentChannels, 2 * config.latentChannels, bias: true) : nil
         _encoder.wrappedValue = includeEncoder ? H3VideoEncoder3d(config: config) : nil

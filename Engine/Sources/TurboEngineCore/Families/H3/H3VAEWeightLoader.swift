@@ -34,7 +34,8 @@ extension H3WeightLoader {
             config.latentsStd = std.asArray(Float.self)
         }
         let model = H3VideoVAE(
-            config: config, includeEncoder: includeEncoder, includeDecoder: includeDecoder)
+            config: config, includeEncoder: includeEncoder, includeDecoder: includeDecoder,
+            gateFirst: compact)
 
         let weights = try videoWeights(raw, directory: directory, config: config,
                                        includeEncoder: includeEncoder, includeDecoder: includeDecoder)

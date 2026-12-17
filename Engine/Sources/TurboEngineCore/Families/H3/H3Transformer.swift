@@ -167,13 +167,15 @@ final class H3Attention: Module {
 
 // MARK: - Feed-forward (SwiGLU, bias-free)
 
-/// diffusers FeedForward(activation="swiglu"): proj (dim -> 2*inner), x * silu(gate), out linear.
-/// Checkpoint keys `ff.net.0.proj.*` / `ff.net.2.*` are remapped to `ff.proj.*` / `ff.out.*`.
+/// Diffusers stores [value, gate]; the original H3 checkpoint stores [gate, value]
+/// (including Sawfwair's compact package). Keep the packed weights in their native order.
 final class H3FeedForward: Module {
+    let gateFirst: Bool
     @ModuleInfo(key: "proj") var proj: Linear
     @ModuleInfo(key: "out") var out: Linear
 
-    init(dim: Int, innerDim: Int) {
+    init(dim: Int, innerDim: Int, gateFirst: Bool = false) {
+        self.gateFirst = gateFirst
         _proj.wrappedValue = Linear(dim, innerDim * 2, bias: false)
         _out.wrappedValue = Linear(innerDim, dim, bias: false)
     }
@@ -181,7 +183,7 @@ final class H3FeedForward: Module {
     func callAsFunction(_ x: MLXArray) -> MLXArray {
         let projected = proj(x)
         let split = projected.split(parts: 2, axis: -1)
-        return out(split[0] * silu(split[1]))
+        return out(gateFirst ? silu(split[0]) * split[1] : split[0] * silu(split[1]))
     }
 }
 
@@ -279,14 +281,14 @@ final class H3TokenRefinerBlock: Module {
     @ModuleInfo(key: "norm2") var norm2: RMSNorm
     @ModuleInfo(key: "ff") var ff: H3FeedForward
 
-    init(config: H3TransformerConfig) {
+    init(config: H3TransformerConfig, gateFirst: Bool = false) {
         _norm1.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.normEps)
         _attn.wrappedValue = H3Attention(
             hiddenSize: config.hiddenSize, heads: config.numAttentionHeads,
             headDim: config.attentionHeadDim, qkNormEps: config.qkNormEps
         )
         _norm2.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.normEps)
-        _ff.wrappedValue = H3FeedForward(dim: config.hiddenSize, innerDim: config.ffnDim)
+        _ff.wrappedValue = H3FeedForward(dim: config.hiddenSize, innerDim: config.ffnDim, gateFirst: gateFirst)
     }
 
     func callAsFunction(_ x: MLXArray) -> MLXArray {
@@ -300,8 +302,10 @@ final class H3TokenRefiner: Module {
     @ModuleInfo(key: "refiner_blocks") var blocks: [H3TokenRefinerBlock]
     @ModuleInfo(key: "final_norm") var finalNorm: RMSNorm
 
-    init(config: H3TransformerConfig) {
-        _blocks.wrappedValue = (0..<config.numRefinerLayers).map { _ in H3TokenRefinerBlock(config: config) }
+    init(config: H3TransformerConfig, gateFirst: Bool = false) {
+        _blocks.wrappedValue = (0..<config.numRefinerLayers).map { _ in
+            H3TokenRefinerBlock(config: config, gateFirst: gateFirst)
+        }
         _finalNorm.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.finalNormEps)
     }
 
@@ -328,7 +332,7 @@ final class H3TransformerBlock: Module {
             headDim: config.attentionHeadDim, qkNormEps: config.qkNormEps
         )
         _norm2.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.normEps)
-        _ff.wrappedValue = H3FeedForward(dim: config.hiddenSize, innerDim: config.ffnDim)
+        _ff.wrappedValue = H3FeedForward(dim: config.hiddenSize, innerDim: config.ffnDim, gateFirst: compact)
         _adalnProj.wrappedValue = compact ? nil : H3AdaLNModulation(
             timeEmbedDim: config.timeEmbedDim, hiddenSize: config.hiddenSize
         )
@@ -390,7 +394,7 @@ public final class H3Transformer: Module {
         _timeEmbedder.wrappedValue = compact ? nil : H3TimeEmbedder(
             freqDim: config.freqDim, hiddenDim: config.timeEmbedHiddenDim, outDim: config.timeEmbedDim
         )
-        _tokenRefiner.wrappedValue = H3TokenRefiner(config: config)
+        _tokenRefiner.wrappedValue = H3TokenRefiner(config: config, gateFirst: compact)
         _blocks.wrappedValue = (0..<config.numLayers).map { _ in H3TransformerBlock(config: config, compact: compact) }
         _normOut.wrappedValue = H3AdaLNOut(
             hiddenSize: config.hiddenSize, timeEmbedDim: config.timeEmbedDim, eps: config.finalNormEps, compact: compact
