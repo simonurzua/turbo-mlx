@@ -632,6 +632,56 @@ import Testing
         try Data(json.utf8).write(to: tokenizer.appending(path: "tokenizer.json"))
     }
 
+    @Test(.enabled(if: H3Tests.metalReady)) func temporalRGBConversionPreservesDecodedFrames() {
+        Device.withDefaultDevice(.gpu) {
+            var config = H3VideoVAEConfig()
+            config.decoderNumLayers = 1
+            config.decoderNumAttentionHeads = 1
+            let vae = H3VideoVAE(config: config)
+            let latents = MLXArray.ones([1, 24, 12, 2, 2])
+            let mean = MLXArray(H3Constants.pixelMean).reshaped(1, 3, 1, 1, 1)
+            let std = MLXArray(H3Constants.pixelStd).reshaped(1, 3, 1, 1, 1)
+            func convert(_ chunk: MLXArray) -> MLXArray {
+                (clip(chunk.asType(.float32) * std + mean, min: 0.0, max: 1.0) * 255).round().asType(.uint8)
+            }
+            let original = convert(vae.decode(latents))
+            eval(original)
+            var processed = 0
+            let incremental = vae.decode(latents) { chunk in
+                processed += 1
+                return convert(chunk)
+            }
+            #expect(processed > 1)
+            #expect(incremental.shape == [1, 3, 39, 32, 32])
+            #expect(incremental.asArray(UInt8.self) == original.asArray(UInt8.self))
+        }
+    }
+
+    @Test(.enabled(if: H3Tests.metalReady)) func referenceEncoderProcessesFramesInBoundedChunks() throws {
+        try Device.withDefaultDevice(.gpu) {
+            var config = H3VideoVAEConfig()
+            config.blockOutChannels = [32, 32, 32, 32, 32, 32]
+            config.layersPerBlock = 1
+            let vae = H3VideoVAE(config: config, includeEncoder: true, includeDecoder: false)
+            let input = MLXArray.ones([1, 3, 22, 32, 32])
+            // Recreate the original whole-tensor padding for an independent comparison.
+            let last = input[0..., 0..., 21..<22, 0..., 0...]
+            let padded = concatenated([input] + Array(repeating: last, count: 12), axis: 2)
+            let expected = try concatenated([
+                vae.encodeClip(padded[0..., 0..., 0..<17, 0..., 0...]),
+                vae.encodeClip(padded[0..., 0..., 17..<34, 0..., 0...])
+            ], axis: 2)[0..., 0..., 0..<7, 0..., 0...]
+            var ranges = [Range<Int>]()
+            let result = try vae.encodeVideo(frameCount: 22) { range in
+                ranges.append(range)
+                return input[0..., 0..., range, 0..., 0...]
+            }
+            #expect(ranges == [0..<17, 17..<22])
+            #expect(result.shape == expected.shape)
+            #expect(max(abs(result - expected)).item(Float.self) < 0.00001)
+        }
+    }
+
     private func makeVAEs(_ root: URL, includeAudioEncoder: Bool = false) throws {
         let videoFolder = root.appending(path: "vae")
         try FileManager.default.createDirectory(at: videoFolder, withIntermediateDirectories: true)

@@ -328,20 +328,32 @@ public final class H3VideoVAE: Module {
     ///
     /// - Parameter pixels: `(1, 3, T, H, W)` torch layout, ImageNet-normalized, float32.
     public func encodeVideo(_ pixels: MLXArray) throws -> MLXArray {
-        let clipLength = config.clipLength
-        let numFrames = pixels.dim(2)
-        if numFrames == 1 { return try encodeClip(pixels) }
-
-        var x = pixels
-        let padFrames = (clipLength - numFrames % clipLength) % clipLength
-        if padFrames > 0 {
-            let last = x[0..., 0..., (numFrames - 1)..., 0..., 0...]
-            x = concatenated([x] + [MLXArray](repeating: last, count: padFrames), axis: 2)
+        try encodeVideo(frameCount: pixels.dim(2)) { range in
+            pixels[0..., 0..., range, 0..., 0...]
         }
+    }
+
+    /// Construct one temporal block at a time instead of promoting an entire
+    /// reference movie to float32. Padding and the VAE's latent geometry are unchanged.
+    func encodeVideo(frameCount: Int, pixels: (Range<Int>) throws -> MLXArray) throws -> MLXArray {
+        guard frameCount > 0 else {
+            throw H3Error.invalidInput("A visual reference has no frames.")
+        }
+        if frameCount == 1 { return try encodeClip(pixels(0..<1)) }
+
+        let clipLength = config.clipLength
         var chunks = [MLXArray]()
-        for chunk in 0..<(x.dim(2) / clipLength) {
-            chunks.append(try encodeClip(x[0..., 0..., (chunk * clipLength)..<((chunk + 1) * clipLength)]))
-            eval(chunks[chunks.count - 1])
+        for start in stride(from: 0, to: frameCount, by: clipLength) {
+            let end = min(start + clipLength, frameCount)
+            var chunk = try pixels(start..<end)
+            let pad = clipLength - (end - start)
+            if pad > 0 {
+                let last = chunk[0..., 0..., (chunk.dim(2) - 1)..., 0..., 0...]
+                chunk = concatenated([chunk] + [MLXArray](repeating: last, count: pad), axis: 2)
+            }
+            let moments = try encodeClip(chunk)
+            eval(moments)
+            chunks.append(moments)
         }
         var moments = chunks.count == 1 ? chunks[0] : concatenated(chunks, axis: 2)
         if config.tokenDrop > 0 {
@@ -501,6 +513,13 @@ public final class H3VideoVAE: Module {
     /// encoder's chunking: chunks of 5 latent tokens decoded with 2 tokens of lookahead, 3 leading
     /// pixel frames cut per clip, 5-frame linear cross-fade between consecutive chunks.
     public func decode(_ z: MLXArray) -> MLXArray {
+        decode(z, convertChunk: { $0 })
+    }
+
+    /// Convert each finalized temporal block before retaining it. The cross-fade still
+    /// happens in the decoder's original precision, using the unconverted overlap.
+    /// The conversion must preserve the NCDHW shape.
+    func decode(_ z: MLXArray, convertChunk: (MLXArray) throws -> MLXArray) rethrows -> MLXArray {
         let temporalRatio = config.temporalCompressionRatio
         let chunkNumFrames = tokensChunkSize * temporalRatio
 
@@ -536,14 +555,19 @@ public final class H3VideoVAE: Module {
                     if let previous = overlap {
                         chunk = Self.blend(previous, chunk, extent: frameOverlap, axis: 2)
                     }
-                    eval(chunk)
-                    decodedChunks.append(chunk)
+                    let converted = try convertChunk(chunk)
+                    eval(converted)
+                    decodedChunks.append(converted)
                 } else {
                     overlap = chunk
                 }
             }
         }
-        if let previous = overlap { decodedChunks.append(previous) }
+        if let previous = overlap {
+            let converted = try convertChunk(previous)
+            eval(converted)
+            decodedChunks.append(converted)
+        }
 
         var decoded = concatenated(decodedChunks, axis: 2)
 

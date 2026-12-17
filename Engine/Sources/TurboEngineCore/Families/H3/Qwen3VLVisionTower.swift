@@ -269,7 +269,7 @@ public final class Qwen3VLVisionTower: Module {
     /// patches (N, 1536) in the processor's block-major order -> (imageEmbeds (N/4, 5120),
     /// deepstack features [3 x (N/4, 5120)]).
     public func callAsFunction(
-        _ patches: MLXArray, gridH: Int, gridW: Int
+        _ patches: MLXArray, gridH: Int, gridW: Int, materializeBlocks: Bool = false
     ) -> (embeds: MLXArray, deepstack: [MLXArray]) {
         var x = patchEmbed(patches.asType(patchEmbed.weight.dtype))
         x = x + interpolatedPositionEmbeddings(gridH: gridH, gridW: gridW).asType(x.dtype)
@@ -280,11 +280,11 @@ public final class Qwen3VLVisionTower: Module {
             x = block(x, cos: cosTable, sin: sinTable)
             if let tap = config.deepstackVisualIndexes.firstIndex(of: index) {
                 let features = deepstackMergers[tap](x)
-                eval(features)
+                if materializeBlocks { eval(features) }
                 deepstack.append(features)
             }
             // A Ref2VA image can have tens of thousands of patch tokens.
-            eval(x)
+            if materializeBlocks { eval(x) }
         }
         return (merger(x), deepstack)
     }

@@ -216,7 +216,8 @@ public final class H3Pipeline {
             var deepstackPerBlock = [[MLXArray]]()
             for block in visionBlocks {
                 if isCancelled() { throw GenerationError.cancelled }
-                let (embeds, taps) = tower!(block.patches, gridH: block.gridH, gridW: block.gridW)
+                let (embeds, taps) = tower!(block.patches, gridH: block.gridH, gridW: block.gridW,
+                                           materializeBlocks: true)
                 embedsPerBlock.append(embeds)
                 deepstackPerBlock.append(taps)
                 eval([embeds] + taps)
@@ -302,12 +303,14 @@ public final class H3Pipeline {
                     frames = entry.frames
                 }
                 let (height, width) = (frames[0].height, frames[0].width)
-                var pixels = MLXArray(frames.flatMap(\.pixels), [frames.count, height, width, 3])
-                    .asType(.float32)
-                    .transposed(3, 0, 1, 2)
-                    .expandedDimensions(axis: 0)  // (1, 3, T, H, W)
-                pixels = (pixels / 255.0 - pixelMean) / pixelStd
-                let moments = try vae!.encodeVideo(pixels)
+                let moments = try vae!.encodeVideo(frameCount: frames.count) { range in
+                    if isCancelled() { throw GenerationError.cancelled }
+                    let pixels = MLXArray(frames[range].flatMap(\.pixels), [range.count, height, width, 3])
+                        .asType(.float32)
+                        .transposed(3, 0, 1, 2)
+                        .expandedDimensions(axis: 0)  // (1, 3, T, H, W)
+                    return (pixels / 255.0 - pixelMean) / pixelStd
+                }
                 let channels = moments.dim(1) / 2
                 let mean = moments[0..., ..<channels]
                 let logvar = clip(moments[0..., channels...], min: -30.0, max: 20.0)
@@ -569,10 +572,8 @@ public final class H3Pipeline {
             audioRows = try audioScheduler.step(
                 modelOutput: generatedAudioVelocity, timestep: audioT, sample: audioRows)
             eval(videoRows, audioRows)
-            if isRef2VA {
-                guard all(isFinite(videoRows)).item(Bool.self), all(isFinite(audioRows)).item(Bool.self) else {
-                    throw H3Error.generationFailed("Ref2VA produced invalid latents at step \(step + 1).")
-                }
+            guard all(isFinite(videoRows)).item(Bool.self), all(isFinite(audioRows)).item(Bool.self) else {
+                throw H3Error.generationFailed("H3 produced invalid latents at step \(step + 1).")
             }
             progress(step + 1, stepCount)
             if (step + 1) % 5 == 0 { Memory.clearCache() }
@@ -583,29 +584,36 @@ public final class H3Pipeline {
 
         if isCancelled() { throw GenerationError.cancelled }
         phase(.decoding)
-        // 6. Video decode.
-        let videoVAE = try H3WeightLoader.loadVideoVAE(modelDirectory: modelDirectory)
-        var latents = H3Packing.unpatchifyVideoTokens(
-            videoRows,
-            numLatentFrames: latentFrames,
-            latentHeight: latentHeight,
-            latentWidth: latentWidth,
-            channels: 24,
-            patchSize: patch
-        ).asType(.float32)
-        let vMean = MLXArray(videoVAE.config.latentsMean).reshaped(1, -1, 1, 1, 1)
-        let vStd = MLXArray(videoVAE.config.latentsStd).reshaped(1, -1, 1, 1, 1)
-        latents = latents * vStd + vMean
+        // 6. Video decode. Convert finalized temporal blocks to RGB8 before joining
+        // them, and release the video decoder before loading the audio VAE.
+        let frames: MLXArray
+        do {
+            let videoVAE = try H3WeightLoader.loadVideoVAE(modelDirectory: modelDirectory)
+            var latents = H3Packing.unpatchifyVideoTokens(
+                videoRows,
+                numLatentFrames: latentFrames,
+                latentHeight: latentHeight,
+                latentWidth: latentWidth,
+                channels: 24,
+                patchSize: patch
+            ).asType(.float32)
+            let vMean = MLXArray(videoVAE.config.latentsMean).reshaped(1, -1, 1, 1, 1)
+            let vStd = MLXArray(videoVAE.config.latentsStd).reshaped(1, -1, 1, 1, 1)
+            latents = latents * vStd + vMean
 
-        var video = videoVAE.decode(latents)  // (1, 3, F, H, W), ImageNet space
-        if isRef2VA, !all(isFinite(video)).item(Bool.self) {
-            throw H3Error.generationFailed("Ref2VA video decoder produced invalid pixels.")
+            let pMean = MLXArray(H3Constants.pixelMean).reshaped(1, -1, 1, 1, 1)
+            let pStd = MLXArray(H3Constants.pixelStd).reshaped(1, -1, 1, 1, 1)
+            let video = try videoVAE.decode(latents) { chunk in
+                if isCancelled() { throw GenerationError.cancelled }
+                guard all(isFinite(chunk)).item(Bool.self) else {
+                    throw H3Error.generationFailed("H3 video decoder produced invalid pixels.")
+                }
+                let rgb = clip(chunk.asType(.float32) * pStd + pMean, min: 0.0, max: 1.0)
+                return (rgb * 255.0).round().asType(.uint8)
+            }
+            frames = video.squeezed(axis: 0).transposed(1, 2, 3, 0)
+            eval(frames)
         }
-        let pMean = MLXArray(H3Constants.pixelMean).reshaped(1, -1, 1, 1, 1)
-        let pStd = MLXArray(H3Constants.pixelStd).reshaped(1, -1, 1, 1, 1)
-        video = clip(video.asType(.float32) * pStd + pMean, min: 0.0, max: 1.0)
-        let frames = (video.squeezed(axis: 0).transposed(1, 2, 3, 0) * 255.0).round().asType(.uint8)
-        eval(frames)
         Memory.clearCache()
 
         // 7. Audio decode (stereo = batch of 2 through the mono VAE).
@@ -617,8 +625,8 @@ public final class H3Pipeline {
         audioLatentTensor = audioLatentTensor * aStd + aMean
         let waveform = try audioVAE.decode(audioLatentTensor)  // (2, samples)
         eval(waveform)
-        if isRef2VA, !all(isFinite(waveform)).item(Bool.self) {
-            throw H3Error.generationFailed("Ref2VA audio decoder produced invalid samples.")
+        if !all(isFinite(waveform)).item(Bool.self) {
+            throw H3Error.generationFailed("H3 audio decoder produced invalid samples.")
         }
         Memory.clearCache()
 
