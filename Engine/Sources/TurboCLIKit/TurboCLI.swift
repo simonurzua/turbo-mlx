@@ -214,8 +214,13 @@ struct Session {
     func generate(_ options: GenerateOptions, backend: GenerationBackend) throws {
         let local = URL(fileURLWithPath: options.model, isDirectory: true).standardizedFileURL
         let model: ModelDescriptor
+        let localConfig = (try? Data(contentsOf: local.appending(path: "config.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let compactH3 = localConfig?["model_type"] as? String == "minimax_h3"
+            && ["fl2va", "ref2va"].contains(localConfig?["partition"] as? String ?? "")
         if FileManager.default.fileExists(atPath: local.appending(path: "mlx-prequantized/int4").path)
-            || FileManager.default.fileExists(atPath: local.appending(path: "adaln_cache.safetensors").path) {
+            || FileManager.default.fileExists(atPath: local.appending(path: "adaln_cache.safetensors").path)
+            || compactH3 {
             let family: ModelFamily = options.references.isEmpty ? .h3 : .h3Ref
             guard ModelLocator.isComplete(local, family: family) else {
                 if family == .h3, ModelLocator.isComplete(local, family: .h3Ref) {
@@ -246,7 +251,7 @@ struct Session {
             let bytes = (try? FileManager.default.attributesOfItem(atPath: lora.path)[.size] as? Int64) ?? 0
             return total + Double(bytes) / Double(1 << 30)
         }
-        if let blocker = plan.memoryBlocker(memory: environment.memory, models: catalog, loraGigabytes: loraGigabytes) {
+        if let blocker = plan.memoryBlocker(memory: environment.memory, models: catalog, loraGigabytes: loraGigabytes, hubCache: folder.hub) {
             throw CLIError(.notEnoughMemory, blocker)
         }
 
@@ -298,7 +303,7 @@ struct Session {
 
         // With the lock ours, the app is not generating; what its engine still holds is its last model.
         if let blocker = plan.memoryBlocker(memory: environment.memory, models: catalog, loraGigabytes: loraGigabytes,
-                                            heldElsewhere: environment.memoryHeldElsewhere()) {
+                                            heldElsewhere: environment.memoryHeldElsewhere(), hubCache: folder.hub) {
             throw CLIError(.notEnoughMemory, blocker)
         }
 

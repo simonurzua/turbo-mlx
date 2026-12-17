@@ -65,6 +65,47 @@ import Testing
         #expect(fetcher.requests.isEmpty && backend.commands.count == 1)
     }
 
+    @Test func compactRefFolderIsUsableDirectly() throws {
+        let scratch = Scratch()
+        let root = scratch.url.appending(path: "H3-ref")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for name in ModelDescriptor.compactH3RefFiles + ["subject.png"] {
+            try Data().write(to: root.appending(path: name))
+        }
+        try Data(#"{"model_type":"minimax_h3","partition":"ref2va"}"#.utf8).write(to: root.appending(path: "config.json"))
+        let captured = Captured(), backend = FakeBackend(), fetcher = FakeFetcher()
+        let args = ["generate", root.path, "a scene", "--reference", root.appending(path: "subject.png").path]
+        let code = run(args, environment(scratch), backend: backend, fetcher: fetcher, captured: captured)
+        #expect(code == 0, "\(captured.err)")
+        let model = try #require(backend.commands.first?["model"] as? [String: Any])
+        #expect(model["family"] as? String == "minimax-h3-ref2va")
+        #expect(fetcher.requests.isEmpty)
+        try FileManager.default.removeItem(at: root.appending(path: "audio_vae.safetensors"))
+        let missing = run(args, environment(scratch), backend: backend, fetcher: fetcher, captured: captured)
+        #expect(missing == ExitCode.modelUnavailable.rawValue)
+        #expect(backend.commands.count == 1)
+    }
+
+    @Test func compactRefMemoryCheckFindsCustomHub() throws {
+        let scratch = Scratch()
+        let model = try #require(ModelCatalog.builtIn.first { $0.family == .h3Ref })
+        let snapshot = ModelLocator(hubCache: scratch.hub).repoFolder(try #require(model.repo))
+            .appending(path: "snapshots/\(try #require(model.revision))")
+        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        for name in ModelDescriptor.compactH3RefFiles { try Data().write(to: snapshot.appending(path: name)) }
+        try Data(#"{"model_type":"minimax_h3","partition":"ref2va"}"#.utf8).write(to: snapshot.appending(path: "config.json"))
+        let transformer = try FileHandle(forWritingTo: snapshot.appending(path: "transformer.safetensors"))
+        try transformer.truncate(atOffset: UInt64(8) << 30)
+        try transformer.close()
+        let image = scratch.url.appending(path: "picture.png")
+        try Data().write(to: image)
+        let backend = FakeBackend(), captured = Captured()
+        let code = run(["generate", model.shortID, "a scene", "--reference", image.path],
+                       environment(scratch, memory: 8), backend: backend, captured: captured)
+        #expect(code == ExitCode.notEnoughMemory.rawValue, "\(captured.err)")
+        #expect(backend.commands.isEmpty)
+    }
+
     @Test func generatePrintsTheFileItMade() {
         let scratch = Scratch()
         install(zImage, in: scratch.hub)

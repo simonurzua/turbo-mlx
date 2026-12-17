@@ -309,7 +309,7 @@ public final class Qwen3VLTextEncoder: Module {
     /// The caller constructs this encoder with zero resident decoder layers.
     func encodeCompact(
         _ tokenIds: MLXArray, imageEmbeds: MLXArray?, deepstack: [MLXArray],
-        layout: Qwen3VLMultimodalLayout?, weights: inout [String: MLXArray]
+        layout: Qwen3VLMultimodalLayout?, weights: inout [String: MLXArray], bits: Int = 8
     ) throws -> MLXArray {
         guard let embedding = weights.removeValue(forKey: "model.embed_tokens.weight") else {
             throw H3Error.weightLoadingFailed("Compact H3 text encoder is missing its embedding")
@@ -333,7 +333,7 @@ public final class Qwen3VLTextEncoder: Module {
             for key in Array(weights.keys) where key.hasPrefix(prefix) {
                 parameters[String(key.dropFirst(prefix.count))] = weights.removeValue(forKey: key)
             }
-            H3CompactCheckpoint.configureQuantized(layer, weights: parameters, bits: 8)
+            H3CompactCheckpoint.configureQuantized(layer, weights: parameters, bits: bits)
             try H3WeightLoader.apply(weights: parameters, to: layer, component: "compact text layer \(index)")
             x = layer(x, cos: cos, sin: sin)
             if index < deepstack.count, let layout {

@@ -1,8 +1,8 @@
 // H3MediaDecoder.swift - reference media ingestion (AVFoundation, replacing the reference's PyAV)
 // Copyright 2026 Vincent Gourbin
 //
-// Resolve the video rotation and sample onto the 24 fps reference canvas while
-// reading. The separate audio stream keeps its native rate until normalization.
+// Resolve video rotation and sample presentation timestamps onto the 24 fps reference canvas.
+// A soundtrack is aligned to the first video frame before its rate is normalized.
 //
 // Pixel-level parity note: RGB comes out of VideoToolbox's colour conversion, not swscale's, so a
 // decoded frame can differ from PyAV's by a few LSBs. That is the same out-of-contract boundary the
@@ -18,12 +18,10 @@ public enum H3MediaDecoder {
     /// The clockwise quarter turns that put a decoded frame upright, from an
     /// `AVAssetTrack.preferredTransform`.
     ///
-    /// FFmpeg's `av_display_rotation_get` — which is what the reference reads as `frame.rotation` —
-    /// is `-atan2(b, a)` in degrees over the ISO display matrix, whose `a`/`b` are a
-    /// `CGAffineTransform`'s `a`/`b`. The reference then snaps to `turns = round(rotation / 90) % 4`
-    /// and rotates by `np.rot90(k: -turns)`, i.e. clockwise by `turns`.
+    /// AVFoundation's preferred transform maps the stored raster into display orientation.
+    /// In the raster's top-down coordinates its angle is the clockwise rotation to apply.
     public static func quarterTurns(fromPreferredTransform transform: CGAffineTransform) -> Int {
-        let rotation = -atan2(Double(transform.b), Double(transform.a)) * 180.0 / Double.pi
+        let rotation = atan2(Double(transform.b), Double(transform.a)) * 180.0 / Double.pi
         guard rotation.isFinite else { return 0 }
         let turns = Int((rotation / 90.0).rounded(.toNearestOrAwayFromZero))
         return ((turns % 4) + 4) % 4
@@ -31,15 +29,9 @@ public enum H3MediaDecoder {
 
     // MARK: - Video
 
-    /// Decode a video file into reference frames plus its soundtrack, both at their own rates.
-    ///
-    /// - Parameters:
-    ///   - maxDuration: stop after this many seconds of source material. The 24 fps resample maps
-    ///     output slot `j` to a source frame index that depends only on `j`, so cutting the source
-    ///     beyond what the generated frame count can consume cannot change the normalized result —
-    ///     which is what keeps a long 4K clip from being held in memory whole.
-    ///   - fpsOverride: use this rate instead of the container's, for a container whose metadata
-    ///     is wrong.
+    /// Decode on the asset's presentation timeline. Hold each frame until the next frame's
+    /// timestamp; soundtrack samples use the first frame as the same time origin.
+    /// `fpsOverride` deliberately ignores timestamps for malformed constant-rate media.
     public static func decodeVideo(
         at url: URL, maxDuration: Double? = nil, fpsOverride: Double? = nil
     ) async throws -> H3VideoReference {
@@ -47,19 +39,18 @@ public enum H3MediaDecoder {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw H3Error.invalidInput("No video stream to decode in \(url.lastPathComponent).")
         }
-        let (nominalRate, transform) = try await track.load(.nominalFrameRate, .preferredTransform)
-        let fps = fpsOverride ?? Double(nominalRate)
-        guard fps.isFinite, fps > 0 else {
-            throw H3Error.invalidInput(
-                "\(url.lastPathComponent) reports no frame rate; pass an explicit reference fps.")
+        let (nominalRate, transform, trackRange) = try await track.load(.nominalFrameRate, .preferredTransform, .timeRange)
+        if let fpsOverride, !fpsOverride.isFinite || fpsOverride <= 0 {
+            throw H3Error.invalidInput("Reference fps must be positive.")
         }
         let turns = quarterTurns(fromPreferredTransform: transform)
 
         let reader = try AVAssetReader(asset: asset)
         if let maxDuration {
             // One extra second of slack: the last output slot may read a frame just past the cut.
+            let start = trackRange.start.isNumeric && trackRange.start.seconds > 0 ? trackRange.start : .zero
             reader.timeRange = CMTimeRange(
-                start: .zero, duration: CMTime(seconds: maxDuration + 1.0, preferredTimescale: 600))
+                start: start, duration: CMTime(seconds: maxDuration + 1.0, preferredTimescale: 600))
         }
         let output = AVAssetReaderTrackOutput(
             track: track,
@@ -74,34 +65,56 @@ public enum H3MediaDecoder {
                 "Cannot start reading \(url.lastPathComponent): \(reader.error?.localizedDescription ?? "unknown").")
         }
 
-        // Resample while reading. A 4K clip at its source rate can otherwise fill
-        // unified memory before the conditioner even starts.
+        // Only one decoded source frame is retained while its duration is established.
         let target = Double(H3Constants.fps)
-        let limit = maxDuration.map { Int(($0 * target).rounded()) } ?? Int.max
-        var source = 0
+        let limit = maxDuration.map { max(0, Int(($0 * target).rounded())) } ?? Int.max
         var frames = [H3KeyframeImage]()
+        var previous: H3KeyframeImage?
+        var origin: CMTime?
+        var lastTime = 0.0
+        var lastDuration = 0.0
+        var sourceIndex = 0
         while frames.count < limit, let sample = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            source += 1
-            let end = min(limit, Int((Double(source) * target / fps + 0.5).rounded(.down)))
-            guard frames.count < end else { continue }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            guard pts.isNumeric else { throw H3Error.invalidInput("Reference video has an invalid frame timestamp.") }
+            if origin == nil { origin = pts }
+            let elapsed = fpsOverride.map { Double(sourceIndex) / $0 } ?? CMTimeGetSeconds(pts - origin!)
+            guard elapsed.isFinite, elapsed >= 0, sourceIndex == 0 || elapsed >= lastTime else {
+                throw H3Error.invalidInput("Reference video timestamps are out of order.")
+            }
+            if let previous {
+                let end = min(limit, max(frames.count, Int((elapsed * target + 0.5).rounded(.down))))
+                if end > frames.count { frames.append(contentsOf: repeatElement(previous, count: end - frames.count)) }
+            }
+            if frames.count >= limit { break }
             let image = try rgbFrame(from: buffer).rotatedClockwise(quarterTurns: turns)
             let size = try H3Geometry.resolveCanvasSize(aspectWidth: Double(image.width), aspectHeight: Double(image.height))
-            let frame = image.resizedLanczos(toWidth: size.width, toHeight: size.height)
-            frames.append(contentsOf: repeatElement(frame, count: end - frames.count))
+            previous = image.resizedLanczos(toWidth: size.width, toHeight: size.height)
+            lastTime = elapsed
+            let duration = CMTimeGetSeconds(CMSampleBufferGetDuration(sample))
+            lastDuration = duration.isFinite && duration > 0 ? duration : 0
+            sourceIndex += 1
         }
         if reader.status == .failed {
             throw H3Error.invalidInput(
                 "Decoding \(url.lastPathComponent) failed: \(reader.error?.localizedDescription ?? "unknown").")
         }
-        guard !frames.isEmpty else {
+        if let previous, frames.count < limit, let origin {
+            let trackEnd = CMTimeGetSeconds(trackRange.end - origin)
+            let fallback = fpsOverride ?? (nominalRate > 0 ? Double(nominalRate) : target)
+            let frameEnd = lastTime + (fpsOverride.map { 1 / $0 } ?? (lastDuration > 0 ? lastDuration : 1 / fallback))
+            let endTime = fpsOverride == nil && trackEnd.isFinite ? max(frameEnd, trackEnd) : frameEnd
+            let end = min(limit, max(frames.count + 1, Int((endTime * target + 0.5).rounded(.down))))
+            frames.append(contentsOf: repeatElement(previous, count: end - frames.count))
+        }
+        guard !frames.isEmpty, let origin else {
             throw H3Error.invalidInput("No video frames to decode in \(url.lastPathComponent).")
         }
 
-        // The soundtrack is read in a second pass, as the reference does after draining the frames.
         if reader.status == .reading { reader.cancelReading() }
-        let soundtrack = try await decodeAudioIfPresent(asset: asset, maxDuration: maxDuration)
+        let soundtrack = try await decodeAudioIfPresent(asset: asset, maxDuration: maxDuration, timelineStart: origin)
         return H3VideoReference(frames: frames, fps: target, audio: soundtrack)
     }
 
@@ -157,7 +170,7 @@ public enum H3MediaDecoder {
         return buffer
     }
 
-    static func decodeAudioIfPresent(asset: AVURLAsset, maxDuration: Double?) async throws -> H3AudioBuffer? {
+    static func decodeAudioIfPresent(asset: AVURLAsset, maxDuration: Double?, timelineStart: CMTime? = nil) async throws -> H3AudioBuffer? {
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return nil }
         let descriptions = try await track.load(.formatDescriptions)
         guard let format = descriptions.first,
@@ -173,8 +186,9 @@ public enum H3MediaDecoder {
 
         let reader = try AVAssetReader(asset: asset)
         if let maxDuration {
+            let offset = timelineStart.map { max(0, CMTimeGetSeconds($0)) } ?? 0
             reader.timeRange = CMTimeRange(
-                start: .zero, duration: CMTime(seconds: maxDuration + 1.0, preferredTimescale: 600))
+                start: .zero, duration: CMTime(seconds: offset + maxDuration + 1.0, preferredTimescale: 600))
         }
         // Native rate and channel layout: the reference's PyAV resampler converts the *format*
         // only, and a mono soundtrack is upmixed later, by the normalization — not here.
@@ -206,7 +220,27 @@ public enum H3MediaDecoder {
                 _ = CMBlockBufferCopyDataBytes(
                     block, atOffset: 0, dataLength: length, destination: destination.baseAddress!)
             }
-            interleaved.append(contentsOf: chunk)
+            if let timelineStart {
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                guard pts.isNumeric else { throw H3Error.invalidInput("Reference audio has an invalid timestamp.") }
+                let start = Int((CMTimeGetSeconds(pts - timelineStart) * Double(sampleRate)).rounded())
+                let chunkFrames = chunk.count / channels
+                let skip = min(chunkFrames, max(0, -start))
+                let destination = max(0, start)
+                let current = interleaved.count / channels
+                if destination > current {
+                    // A late audio track or a discontinuity is silence on the shared timeline.
+                    let gap = destination - current
+                    let maxGap = maxDuration.map { Int(($0 + 1) * Double(sampleRate)) } ?? sampleRate * 60
+                    guard gap <= maxGap else { throw H3Error.invalidInput("Reference audio has an excessive timestamp gap.") }
+                    interleaved.append(contentsOf: repeatElement(0, count: gap * channels))
+                }
+                let overlap = max(0, current - destination)
+                let first = min(chunkFrames, skip + overlap)
+                if first < chunkFrames { interleaved.append(contentsOf: chunk[(first * channels)..<(chunkFrames * channels)]) }
+            } else {
+                interleaved.append(contentsOf: chunk)
+            }
         }
         if reader.status == .failed {
             throw H3Error.invalidInput(

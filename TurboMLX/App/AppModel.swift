@@ -376,7 +376,11 @@ final class AppModel {
     }
 
     private static func currentModelID(_ id: String) -> String {
-        id == "MiniMaxAI/MiniMax-H3" ? ModelDescriptor.compactH3Repo : id
+        switch id {
+        case "MiniMaxAI/MiniMax-H3": ModelDescriptor.compactH3Repo
+        case "minimax-h3-ref2va:MiniMaxAI/MiniMax-H3": "minimax-h3-ref2va:" + ModelDescriptor.compactH3RefRepo
+        default: id
+        }
     }
 
     /// Draw Things' models, as the picker lists them.

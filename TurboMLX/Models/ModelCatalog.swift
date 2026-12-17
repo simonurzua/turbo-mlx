@@ -356,21 +356,24 @@ nonisolated struct ModelDescriptor: Identifiable, Hashable, Codable, Sendable {
     }
 
     static let compactH3Repo = "Sawfwair/MiniMax-H3-FL2VA-MLX-4bit"
+    static let compactH3RefRepo = "gabrielrocco/MiniMax-H3-Ref2VA-MLX-Serve-4bit"
+    static let compactH3RefFiles = ["config.json", "transformer.safetensors", "text_encoder.safetensors",
+                                    "video_vae.safetensors", "audio_vae.safetensors", "tokenizer.json", "tokenizer_config.json"]
     static let compactH3Files = ["config.json", "transformer.safetensors", "text_encoder.safetensors",
                                  "adaln_cache.safetensors", "video_vae.safetensors", "audio_vae.safetensors",
                                  "tokenizer.json", "tokenizer_config.json"]
     var isCompactH3: Bool {
-        guard family == .h3 else { return false }
-        if repo == Self.compactH3Repo { return true }
+        guard family.isH3 else { return false }
+        if repo == Self.compactH3Repo || repo == Self.compactH3RefRepo { return true }
         if case .local(let path) = source {
-            return ModelLocator.hasFiles(Self.compactH3Files, in: URL(fileURLWithPath: path))
+            return ModelLocator.hasFiles(family == .h3Ref ? Self.compactH3RefFiles : Self.compactH3Files, in: URL(fileURLWithPath: path))
         }
         return false
     }
 
     var downloadPatterns: [String] {
         if isCompactH3 {
-            return Self.compactH3Files + ["LICENSE", "NOTICE", "README.md", "MODIFICATIONS.md",
+            return (family == .h3Ref ? Self.compactH3RefFiles + ["merges.txt", "vocab.json"] : Self.compactH3Files) + ["LICENSE", "NOTICE", "README.md", "MODIFICATIONS.md",
                                            "SOURCE_MANIFEST.json", "SHA256SUMS", "transformer.conversion.json"]
         }
         return family.downloadPatterns
@@ -675,7 +678,7 @@ enum ModelCatalog {
             isBuiltIn: true
         ),
         // FL2VA is downloaded prequantized from Sawfwair, with the 31-point AdaLN cache.
-        // Ref2VA continues to use the official repository and the local int4 export.
+        // Ref2VA uses gabrielrocco’s prequantized MLX package.
         ModelDescriptor(
             name: "MiniMax H3 FL2VA Q4 · 36 GB RAM",
             detail: "MiniMax's video model with sound: a clip from a prompt, or from first and last pictures. Prequantized MLX Q4 transformer, Q8 text encoder and cached AdaLN (46 GB download).",
@@ -689,11 +692,11 @@ enum ModelCatalog {
         ),
         ModelDescriptor(
             name: "MiniMax H3 Ref2VA Q4 · 36 GB RAM",
-            detail: "MiniMax's reference video model with sound: ordered pictures, videos and sound as references (<Picture 1>, <Video 1>, <Audio 1>). Downloads the bf16 checkpoint (144 GB) and exports it to Q4 on this Mac.",
+            detail: "MiniMax's reference video model with sound: ordered pictures, videos and sound as references (<Picture 1>, <Video 1>, <Audio 1>). Prequantized MLX Q4 transformer and text encoder (41 GB download).",
             family: .h3Ref,
-            source: .huggingFace(repo: "MiniMaxAI/MiniMax-H3"),
-            revision: "12253298adb81e36757eabebb81d2ba1c0cc70cc",
-            sizeBytes: 144_036_353_946,
+            source: .huggingFace(repo: ModelDescriptor.compactH3RefRepo),
+            revision: "e038bfbe106df9ed76d665dc3ad7d68ec4bc9f55",
+            sizeBytes: 41_000_000_000,
             license: "MiniMax-H3 Community License",
             recommendedMemoryGB: 36,
             isBuiltIn: true

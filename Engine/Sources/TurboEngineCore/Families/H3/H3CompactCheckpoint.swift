@@ -14,13 +14,19 @@ enum H3CompactCheckpoint {
               let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return false
         }
-        return config["model_type"] as? String == "minimax_h3" && config["partition"] as? String == "fl2va"
+        return config["model_type"] as? String == "minimax_h3" && ["fl2va", "ref2va"].contains(config["partition"] as? String ?? "")
     }
 
-    static func validateFolder(_ root: URL) throws {
-        let files = ["config.json", "transformer.safetensors", "text_encoder.safetensors",
-                     "adaln_cache.safetensors", "video_vae.safetensors", "audio_vae.safetensors",
-                     "tokenizer.json", "tokenizer_config.json"]
+    static func isRef(_ root: URL) -> Bool {
+        guard let data = try? Data(contentsOf: root.appending(path: "config.json")),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return config["model_type"] as? String == "minimax_h3" && config["partition"] as? String == "ref2va"
+    }
+
+    static func validateFolder(_ root: URL, ref2va: Bool = false) throws {
+        var files = ["config.json", "transformer.safetensors", "text_encoder.safetensors",
+                     "video_vae.safetensors", "audio_vae.safetensors", "tokenizer.json", "tokenizer_config.json"]
+        if !ref2va { files.append("adaln_cache.safetensors") }
         for file in files {
             let url = root.appending(path: file)
             guard FileManager.default.isReadableFile(atPath: url.path) else {
@@ -30,12 +36,12 @@ enum H3CompactCheckpoint {
         let data = try Data(contentsOf: root.appending(path: "config.json"))
         guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               config["model_type"] as? String == "minimax_h3",
-              config["partition"] as? String == "fl2va" else {
-            throw H3Error.invalidConfiguration("Expected a compact H3 FL2VA configuration")
+              config["partition"] as? String == (ref2va ? "ref2va" : "fl2va") else {
+            throw H3Error.invalidConfiguration("Unexpected compact H3 partition")
         }
         // The transformer and cached modulations reside together. The Q8 text encoder
         // is streamed one layer at a time, so its full file size is not a RAM requirement.
-        let resident = try ["transformer.safetensors", "adaln_cache.safetensors"].reduce(0) { total, file in
+        let resident = try (ref2va ? ["transformer.safetensors"] : ["transformer.safetensors", "adaln_cache.safetensors"]).reduce(0) { total, file in
             total + (try root.appending(path: file).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
         }
         try H3WeightLoader.checkResidentSize(resident, component: "compact transformer and AdaLN cache")
@@ -47,6 +53,18 @@ enum H3CompactCheckpoint {
 
     static func tensors(_ root: URL, file: String, format: String) throws -> [String: MLXArray] {
         let (arrays, metadata) = try loadArraysAndMetadata(url: root.appending(path: file + ".safetensors"))
+        if isRef(root) {
+            let valid: Bool
+            switch file {
+            case "transformer": valid = metadata["quantization"] == "affine 4-bit g64"
+            case "text_encoder": valid = metadata["quantization"] == "language trunk affine 4-bit g64; vision BF16"
+            case "video_vae": valid = metadata["minimax_h3_video_vae"] != nil
+            case "audio_vae": valid = metadata["minimax_h3_audio_vae"] != nil
+            default: valid = false
+            }
+            guard valid else { throw H3Error.weightLoadingFailed("Unexpected Ref2VA Q4 format for \(file)") }
+            return arrays
+        }
         guard metadata["format"] == "mere.run.minimax-h3-" + format,
               metadata["source_revision"] == "ec19cc6daf5d8add9417c18e86b6b58cc6c55027" else {
             throw H3Error.weightLoadingFailed("Unexpected compact H3 format for \(file)")
@@ -58,13 +76,17 @@ enum H3CompactCheckpoint {
     static func transformerWeights(_ source: [String: MLXArray]) throws -> [String: MLXArray] {
         var result = [String: MLXArray]()
         for (original, tensor) in source {
+            if original == "rope.inv_freq" { continue }
             var key = original
             if key.hasPrefix("blocks.") { key = "transformer_" + key }
             key = key.replacingOccurrences(of: "token_refiner.blocks.", with: "token_refiner.refiner_blocks.")
                 .replacingOccurrences(of: "video_patch_proj.", with: "proj_in.")
                 .replacingOccurrences(of: "audio_patch_proj.", with: "audio_proj_in.")
                 .replacingOccurrences(of: "condition_proj.", with: "context_embedder.")
+                .replacingOccurrences(of: "time_embedder.proj_in.", with: "time_embedder.linear_1.")
+                .replacingOccurrences(of: "time_embedder.proj_out.", with: "time_embedder.linear_2.")
                 .replacingOccurrences(of: "final_layer.norm.", with: "norm_out.norm.")
+                .replacingOccurrences(of: "final_layer.adaln_proj.linear.", with: "norm_out.linear.")
                 .replacingOccurrences(of: "final_layer.video_out.", with: "proj_out.")
                 .replacingOccurrences(of: "final_layer.audio_out.", with: "audio_proj_out.")
                 .replacingOccurrences(of: ".attn.q_norm.", with: ".attn.norm_q.")

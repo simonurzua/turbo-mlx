@@ -35,10 +35,17 @@ nonisolated enum MemoryEstimate {
     /// Gigabytes the engine should peak at for this request on a Mac with `memory` GB, nil when the
     /// model is not measured. `references`: the megapixels of the reference images, as the model reads them.
     static func peak(model: ModelDescriptor, size: PixelSize, frames: Int?, references: Double = 0, lowMemory: Bool,
-                     memory: Double = installedGigabytes) -> Double? {
-        if model.family.isH3, let folder = ModelLocator().installedLocation(of: model) {
+                     memory: Double = installedGigabytes, hubCache: URL? = nil) -> Double? {
+        if model.family.isH3, let folder = ModelLocator(hubCache: hubCache).installedLocation(of: model) {
             // A lower bound only. The port materializes each complete Q4 component in turn.
             // A catalog H3's folder is its download's snapshot, Q4 exports beside the bf16 files.
+            if model.family == .h3Ref, ModelLocator.hasFiles(ModelDescriptor.compactH3RefFiles, in: folder) {
+                // No end-to-end measurements exist for Ref2VA. Its transformer is loaded in
+                // full, so its file size is a lower bound, not a peak or a fit guarantee.
+                let file = folder.appending(path: "transformer.safetensors")
+                guard let bytes = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes > 0 else { return nil }
+                return Double(bytes) / Double(1 << 30)
+            }
             if ModelLocator.hasFiles(ModelDescriptor.compactH3Files, in: folder) {
                 // Published end-to-end footprint: 27.8 GB at 512x512, 56 frames.
                 // A reference footprint, not a measured scaling curve for this engine.

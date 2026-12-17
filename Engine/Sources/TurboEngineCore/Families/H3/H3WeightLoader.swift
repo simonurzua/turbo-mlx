@@ -80,14 +80,24 @@ public enum H3WeightLoader {
     /// The inference path accepts only the Swift port's int4 exports. Missing files
     /// must never trigger an implicit load of the original full-precision checkpoint.
     static func loadTransformer(modelDirectory: URL, quantization: H3Quantization, component: String = "transformer") throws -> H3Transformer {
-        if component == "transformer", H3CompactCheckpoint.exists(modelDirectory) {
+        if H3CompactCheckpoint.exists(modelDirectory) {
+            let ref = H3CompactCheckpoint.isRef(modelDirectory)
+            guard (component == "transformer_ref") == ref else { throw H3Error.invalidConfiguration("Wrong H3 partition") }
             let config = H3TransformerConfig()
-            let model = H3Transformer(config: config, compact: true)
-            let raw = try H3CompactCheckpoint.tensors(modelDirectory, file: component, format: "inference-transformer")
+            let raw = try H3CompactCheckpoint.tensors(modelDirectory, file: "transformer", format: "inference-transformer")
+            let frequencies = raw["rope.inv_freq"]
+            if ref {
+                guard let frequencies, frequencies.shape == [config.ropeFreqDim],
+                      frequencies.dtype == .float32 else {
+                    throw H3Error.weightLoadingFailed("Missing or invalid Ref2VA rotary frequencies")
+                }
+            }
+            let model = H3Transformer(config: config, compact: !ref, packedGateFirst: ref,
+                                      rotaryInverseFrequencies: ref ? frequencies : nil)
             let weights = try H3CompactCheckpoint.transformerWeights(raw)
             H3CompactCheckpoint.configureQuantized(model, weights: weights, bits: 4)
             try apply(weights: weights, to: model, component: "compact transformer")
-            model.compactModulation = try H3CompactModulation(root: modelDirectory, config: config)
+            if !ref { model.compactModulation = try H3CompactModulation(root: modelDirectory, config: config) }
             return model
         }
         let config = try H3TransformerConfig.load(from: modelDirectory.appending(path: component + "/config.json"))

@@ -236,10 +236,11 @@ More checkpoints of the same families can be added from **⋯ → Add Model…**
 repository or a local folder; for Klein you can pick the 4B, 9B or base variant).
 
 **Experimental video models** · MiniMax H3 FL2VA Q4 accepts a first and a last picture.
-MiniMax H3 Ref2VA Q4 takes ordered images, videos and sound as references.
+MiniMax H3 Ref2VA Q4 takes up to 9 images, 3 videos and 3 audio files as references (12 total).
+Add them in order, then drag their labels, such as `<Picture 1>` or `<Audio 1>`, into the prompt.
+A video with sound also has an audio label; moving or removing references can change their numbering.
 FL2VA downloads the [Sawfwair prequantized MLX package](https://huggingface.co/Sawfwair/MiniMax-H3-FL2VA-MLX-4bit)
-(46.2 GB) with its cached AdaLN tables. Ref2VA downloads the original bf16 checkpoint
-and exports it to [Swift Q4](Engine/README.md#minimax-h3-q4). A prepared local export
+(46.2 GB) with its cached AdaLN tables. Ref2VA downloads the [gabrielrocco MLX Q4 package](https://huggingface.co/gabrielrocco/MiniMax-H3-Ref2VA-MLX-Serve-4bit) (41 GB). A prepared local export
 can still be added with **Add Model…**.
 The integration has been tested with reduced synthetic weights. Full-size quality and peak memory
 still need verification.

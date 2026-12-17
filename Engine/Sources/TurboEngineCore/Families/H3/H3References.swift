@@ -297,14 +297,24 @@ public enum H3ReferenceNormalizer {
             case .image(let entry):
                 return .image(H3ImageReference(image: try normalizeImage(entry.image)))
             case .video(let entry):
-                let waveform = try entry.audio.map { try normalizeAudio($0, maxDuration: maxDuration) }
-                let frames = try normalizeVideoFrames(
+                var frames = try normalizeVideoFrames(
                     entry.frames, fps: entry.fps, numFrames: numFrames)
-                // The conditioner reads a reference at 2 fps and merges the sampled frames in
-                // pairs, so a clip too short to yield two of them cannot be presented. The
-                // reference raises this too, but only once the conditioner runs — surfacing it
-                // here costs nothing and saves a tokenizer load.
+                // Qwen needs at least two sampled frames. The VAE needs 17n + 5 source
+                // frames. Resolve that geometry before either encoder sees the reference.
+                // Short clips keep their movement and repeat the final frame; longer clips
+                // use the largest complete interval. A soundtrack follows that same cut.
                 _ = try H3ReferenceVideoProcessor.sampleConditionFrames(frameCount: frames.count)
+                let originalCount = frames.count
+                let chunk = H3Constants.framesPerChunk
+                let tail = H3Constants.latentsPerChunk
+                let alignedCount = max(1, (originalCount - tail) / chunk) * chunk + tail
+                if alignedCount < originalCount {
+                    frames = Array(frames.prefix(alignedCount))
+                } else if alignedCount > originalCount, let lastFrame = frames.last {
+                    frames.append(contentsOf: repeatElement(lastFrame, count: alignedCount - originalCount))
+                }
+                let soundtrackDuration = Double(min(originalCount, alignedCount)) / Double(H3Constants.fps)
+                let waveform = try entry.audio.map { try normalizeAudio($0, maxDuration: soundtrackDuration) }
                 return .video(
                     H3VideoReference(
                         frames: frames,

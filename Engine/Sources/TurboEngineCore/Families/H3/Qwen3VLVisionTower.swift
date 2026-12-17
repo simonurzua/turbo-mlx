@@ -279,8 +279,12 @@ public final class Qwen3VLVisionTower: Module {
         for (index, block) in blocks.enumerated() {
             x = block(x, cos: cosTable, sin: sinTable)
             if let tap = config.deepstackVisualIndexes.firstIndex(of: index) {
-                deepstack.append(deepstackMergers[tap](x))
+                let features = deepstackMergers[tap](x)
+                eval(features)
+                deepstack.append(features)
             }
+            // A Ref2VA image can have tens of thousands of patch tokens.
+            eval(x)
         }
         return (merger(x), deepstack)
     }

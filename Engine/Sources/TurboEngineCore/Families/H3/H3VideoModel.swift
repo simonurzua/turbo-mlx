@@ -13,10 +13,7 @@ final class H3VideoModel: VideoFamilyModel {
     init(folder: URL, ref2va: Bool = false) throws {
         self.ref2va = ref2va
         if H3CompactCheckpoint.exists(folder) {
-            guard !ref2va else {
-                throw H3Error.invalidConfiguration("The compact H3 checkpoint supports FL2VA only.")
-            }
-            try H3CompactCheckpoint.validateFolder(folder)
+            try H3CompactCheckpoint.validateFolder(folder, ref2va: ref2va)
         } else {
             for component in ["text_encoder", ref2va ? "transformer_ref" : "transformer"] {
                 let url = H3PrequantizedCheckpoint.url(modelDirectory: folder, component: component, quantization: .int4)

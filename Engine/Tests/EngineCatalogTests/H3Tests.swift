@@ -66,6 +66,315 @@ import Testing
         }
     }
 
+    @Test func compactRef2VAUsesPublishedFiles() throws {
+        let descriptor = try #require(ModelCatalog.builtIn.first { $0.family == .h3Ref })
+        #expect(descriptor.repo == ModelDescriptor.compactH3RefRepo)
+        let part = try #require(DownloadPart.parts(for: descriptor).first)
+        #expect(part.patterns.contains("transformer.safetensors"))
+        #expect(!part.patterns.contains("adaln_cache.safetensors"))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for file in ModelDescriptor.compactH3RefFiles { try Data().write(to: root.appending(path: file)) }
+        try Data(#"{"model_type":"minimax_h3","partition":"ref2va"}"#.utf8).write(to: root.appending(path: "config.json"))
+        #expect(ModelLocator.isComplete(root, family: .h3Ref))
+        #expect(!ModelLocator.isComplete(root, family: .h3))
+        #expect(try H3VideoModel(folder: root, ref2va: true).bits == 4)
+        #expect(throws: H3Error.self) { try H3VideoModel(folder: root) }
+        try FileManager.default.removeItem(at: root.appending(path: "audio_vae.safetensors"))
+        #expect(!ModelLocator.isComplete(root, family: .h3Ref))
+        #expect(throws: H3Error.self) { try H3VideoModel(folder: root, ref2va: true) }
+    }
+
+    @Test func compactRefMemoryCheckUsesTransformerSize() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for file in ModelDescriptor.compactH3RefFiles { try Data().write(to: root.appending(path: file)) }
+        try Data(#"{"model_type":"minimax_h3","partition":"ref2va"}"#.utf8).write(to: root.appending(path: "config.json"))
+        let transformer = try FileHandle(forWritingTo: root.appending(path: "transformer.safetensors"))
+        try transformer.truncate(atOffset: UInt64(4) << 30)
+        try transformer.close()
+        let model = ModelDescriptor(name: "Ref2VA", detail: "", family: .h3Ref, source: .local(path: root.path))
+        #expect(MemoryEstimate.peak(model: model, size: PixelSize(width: 512, height: 512), frames: 22,
+                                    lowMemory: true, memory: 32) == 4)
+    }
+
+    @Test(.enabled(if: H3Tests.metalReady)) func compactRefDecoderPreservesHeadInterleaving() throws {
+        try Device.withDefaultDevice(.gpu) {
+            var config = H3VideoVAEConfig()
+            config.decoderNumAttentionHeads = 2
+            config.decoderAttentionHeadDim = 2
+            let raw: [String: MLXArray] = [
+                "decoder.transformer_blocks.0.attn.to_qkv.weight": MLXArray((0..<12).map(Float.init), [12, 1]),
+                "decoder.transformer_blocks.0.ff.w1.weight": MLXArray([Float(1), 2, 3, 4], [4, 1]),
+            ]
+            let weights = try H3WeightLoader.videoWeights(raw, directory: URL(fileURLWithPath: "/tmp"),
+                config: config, includeEncoder: false, includeDecoder: true)
+            let prefix = "decoder.transformer_blocks.0.attn."
+            #expect(try #require(weights[prefix + "to_q.weight"]).asType(.float32).asArray(Float.self) == [0, 1, 6, 7])
+            #expect(try #require(weights[prefix + "to_k.weight"]).asType(.float32).asArray(Float.self) == [2, 3, 8, 9])
+            #expect(try #require(weights[prefix + "to_v.weight"]).asType(.float32).asArray(Float.self) == [4, 5, 10, 11])
+            #expect(try #require(weights["decoder.transformer_blocks.0.ff.proj.weight"]).asType(.float32).asArray(Float.self) == [1, 2, 3, 4])
+        }
+    }
+
+    @Test(.enabled(if: H3Tests.metalReady)) func compactRefTransformerSplitsPackedProjections() throws {
+        try Device.withDefaultDevice(.gpu) {
+            let raw: [String: MLXArray] = [
+                "blocks.0.attn.qkv_proj.weight": MLXArray((0..<6).map(UInt32.init), [6, 1]),
+                "final_layer.adaln_proj.linear.weight": MLXArray([UInt32(8)], [1, 1]),
+                "time_embedder.proj_in.weight": MLXArray([Float(7)], [1, 1]),
+                "time_embedder.proj_out.bias": MLXArray([Float(9)]),
+                "rope.inv_freq": MLXArray([Float(1)]),
+            ]
+            let weights = try H3CompactCheckpoint.transformerWeights(raw)
+            let prefix = "transformer_blocks.0.attn."
+            #expect(try #require(weights[prefix + "to_q.weight"]).asArray(UInt32.self) == [0, 1])
+            #expect(try #require(weights[prefix + "to_k.weight"]).asArray(UInt32.self) == [2, 3])
+            #expect(try #require(weights[prefix + "to_v.weight"]).asArray(UInt32.self) == [4, 5])
+            #expect(weights["norm_out.linear.weight"] != nil)
+            #expect(try #require(weights["time_embedder.linear_1.weight"]).asArray(Float.self) == [7])
+            #expect(try #require(weights["time_embedder.linear_2.bias"]).asArray(Float.self) == [9])
+            #expect(weights["rope.inv_freq"] == nil)
+        }
+    }
+
+    @Test(.enabled(if: H3Tests.metalReady)) func refTransformerUsesReleasedRotaryFrequencies() {
+        Device.withDefaultDevice(.gpu) {
+            let rope = H3RotaryPosEmbed(ropeFreqDim: 2, ropeTheta: 10_000,
+                                        inverseFrequencies: MLXArray([Float(1), 0.25]))
+            let positions = MLXArray([Float(0), 0, 4], [1, 3])
+            let result = rope(positions)
+            let values = result.cos.asArray(Float.self)
+            #expect(abs(values[5] - cosf(1)) < 0.0001)
+        }
+    }
+
+    @Test(.enabled(if: H3Tests.metalReady)) func compactRefLoadsCompleteSyntheticTransformer() throws {
+        try Device.withDefaultDevice(.gpu) {
+            var config = H3TransformerConfig()
+            config.numAttentionHeads = 1
+            config.attentionHeadDim = 64
+            config.hiddenSize = 64
+            config.numLayers = 1
+            config.numRefinerLayers = 1
+            config.ffnDim = 64
+            config.textDim = 64
+            config.freqDim = 64
+            config.timeEmbedHiddenDim = 64
+            config.timeEmbedDim = 64
+            config.ropeFreqDim = 8
+            let original = H3Transformer(config: config, packedGateFirst: true)
+            quantize(model: original) { path, module in
+                guard module is Linear, !path.hasPrefix("time_embedder"),
+                      !["proj_in", "audio_proj_in", "proj_out", "audio_proj_out"].contains(path) else { return nil }
+                return (groupSize: 64, bits: 4, mode: .affine)
+            }
+            var raw = [String: MLXArray]()
+            var fused = [String: [String: MLXArray]]()
+            for (name, value) in original.parameters().flattened() {
+                var source = name.replacingOccurrences(of: "transformer_blocks.", with: "blocks.")
+                    .replacingOccurrences(of: "token_refiner.refiner_blocks.", with: "token_refiner.blocks.")
+                    .replacingOccurrences(of: "audio_proj_in.", with: "audio_patch_proj.")
+                    .replacingOccurrences(of: "context_embedder.", with: "condition_proj.")
+                    .replacingOccurrences(of: "time_embedder.linear_1.", with: "time_embedder.proj_in.")
+                    .replacingOccurrences(of: "time_embedder.linear_2.", with: "time_embedder.proj_out.")
+                    .replacingOccurrences(of: "norm_out.norm.", with: "final_layer.norm.")
+                    .replacingOccurrences(of: "norm_out.linear.", with: "final_layer.adaln_proj.linear.")
+                    .replacingOccurrences(of: "audio_proj_out.", with: "final_layer.audio_out.")
+                    .replacingOccurrences(of: ".attn.norm_q.", with: ".attn.q_norm.")
+                    .replacingOccurrences(of: ".attn.norm_k.", with: ".attn.k_norm.")
+                    .replacingOccurrences(of: ".attn.to_out.", with: ".attn.out_proj.")
+                    .replacingOccurrences(of: ".ff.proj.", with: ".mlp.fc1.")
+                    .replacingOccurrences(of: ".ff.out.", with: ".mlp.fc2.")
+                if source.hasPrefix("proj_in.") { source = "video_patch_proj." + source.dropFirst("proj_in.".count) }
+                if source.hasPrefix("proj_out.") { source = "final_layer.video_out." + source.dropFirst("proj_out.".count) }
+                if let qkv = ["to_q", "to_k", "to_v"].first(where: { source.contains(".attn.\($0).") }) {
+                    source = source.replacingOccurrences(of: ".attn.\(qkv).", with: ".attn.qkv_proj.")
+                    fused[source, default: [:]][qkv] = value
+                } else { raw[source] = value }
+            }
+            for (key, pieces) in fused {
+                raw[key] = concatenated(try ["to_q", "to_k", "to_v"].map { try #require(pieces[$0]) }, axis: 0)
+            }
+            let remapped = try H3CompactCheckpoint.transformerWeights(raw)
+            let loaded = H3Transformer(config: config, packedGateFirst: true)
+            H3CompactCheckpoint.configureQuantized(loaded, weights: remapped, bits: 4)
+            try H3WeightLoader.apply(weights: remapped, to: loaded, component: "synthetic compact Ref2VA")
+            #expect(Set(loaded.parameters().flattened().map(\.0)) == Set(original.parameters().flattened().map(\.0)))
+        }
+    }
+
+    @Test func referenceVideoOrientationMatchesAVFoundation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "rotated.mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 32,
+        ])
+        input.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 32, ty: 0)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 32,
+        ])
+        writer.add(input)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        var pixelBuffer: CVPixelBuffer?
+        #expect(CVPixelBufferCreate(nil, 64, 32, kCVPixelFormatType_32BGRA, nil, &pixelBuffer) == kCVReturnSuccess)
+        let buffer = try #require(pixelBuffer)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        for y in 0..<32 {
+            for x in 0..<64 {
+                let p = base + y * stride + x * 4
+                p[0] = x < 32 ? 0 : 255
+                p[1] = 0
+                p[2] = x < 32 ? 255 : 0
+                p[3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        #expect(adaptor.append(buffer, withPresentationTime: .zero))
+        input.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        let (cg, _) = try await generator.image(at: .zero)
+        let path = root.appending(path: "upright.png")
+        let destination = try #require(CGImageDestinationCreateWithURL(path as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, cg, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        let expected = try H3KeyframeImage.load(from: path)
+        let actual = try #require(try await H3MediaDecoder.decodeVideo(at: url).frames.first)
+        func color(_ image: H3KeyframeImage, row: Int) -> Int {
+            let pixel = (row * image.height / 4 * image.width + image.width / 2) * 3
+            return Int(image.pixels[pixel]) - Int(image.pixels[pixel + 2])
+        }
+        #expect(color(expected, row: 1) * color(actual, row: 1) > 0)
+        #expect(color(expected, row: 3) * color(actual, row: 3) > 0)
+    }
+
+    @Test func variableRateReferenceKeepsVideoAndAudioInSync() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let videoURL = root.appending(path: "variable.mov")
+        let writer = try AVAssetWriter(outputURL: videoURL, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 32, AVVideoHeightKey: 32,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 32, kCVPixelBufferHeightKey as String: 32,
+        ])
+        writer.add(input)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for (index, time) in [0.0, 0.2, 0.7].enumerated() {
+            var output: CVPixelBuffer?
+            #expect(CVPixelBufferCreate(nil, 32, 32, kCVPixelFormatType_32BGRA, nil, &output) == kCVReturnSuccess)
+            let buffer = try #require(output)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            for y in 0..<32 { for x in 0..<32 {
+                let pixel = base + y * stride + x * 4
+                pixel[0] = index == 2 ? 255 : 0
+                pixel[1] = index == 1 ? 255 : 0
+                pixel[2] = index == 0 ? 255 : 0
+                pixel[3] = 255
+            } }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            #expect(adaptor.append(buffer, withPresentationTime: CMTime(seconds: time, preferredTimescale: 600)))
+        }
+        writer.endSession(atSourceTime: CMTime(seconds: 1, preferredTimescale: 600))
+        input.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+
+        let audioURL = root.appending(path: "signal.wav")
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 32_000, channels: 1))
+        let audio = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 38_400))
+        audio.frameLength = 38_400
+        let samples = try #require(audio.floatChannelData?[0])
+        for index in 0..<Int(audio.frameLength) { samples[index] = index >= 25_600 && index < 28_800 ? 0.8 : 0 }
+        do { let file = try AVAudioFile(forWriting: audioURL, settings: format.settings); try file.write(from: audio) }
+
+        let composition = AVMutableComposition()
+        let sourceVideo = AVURLAsset(url: videoURL)
+        let sourceAudio = AVURLAsset(url: audioURL)
+        let videoTrack = try #require(try await sourceVideo.loadTracks(withMediaType: .video).first)
+        let audioTrack = try #require(try await sourceAudio.loadTracks(withMediaType: .audio).first)
+        let destVideo = try #require(composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid))
+        let destAudio = try #require(composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid))
+        try destVideo.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(seconds: 1, preferredTimescale: 600)),
+                                      of: videoTrack, at: CMTime(seconds: 0.1, preferredTimescale: 600))
+        try destAudio.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(seconds: 1.2, preferredTimescale: 600)),
+                                      of: audioTrack, at: .zero)
+        let combined = root.appending(path: "combined.mov")
+        let exporter = try #require(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough))
+        try await exporter.export(to: combined, as: .mov)
+        let reference = try await H3MediaDecoder.decodeVideo(at: combined, maxDuration: 1)
+        #expect(reference.frames.count == 24)
+        func dominant(_ index: Int) -> Int {
+            let image = reference.frames[index]
+            let offset = (image.height / 2 * image.width + image.width / 2) * 3
+            return (0..<3).max(by: { image.pixels[offset + $0] < image.pixels[offset + $1] }) ?? -1
+        }
+        #expect(dominant(2) == 0)
+        #expect(dominant(8) == 1)
+        #expect(dominant(20) == 2)
+        let sound = try #require(reference.audio)
+        let rate = try #require(sound.sampleRate)
+        func level(_ seconds: Double) -> Float { sound.samples[Int(seconds * Double(rate))] }
+        #expect(abs(level(0.5)) < 0.05)
+        #expect(level(0.82) > 0.5)
+        let normalized = try H3ReferenceNormalizer.normalize([.video(reference)], numFrames: 22)
+        guard case .video(let prepared) = try #require(normalized.first), let aligned = prepared.audio else {
+            Issue.record("Missing prepared video or soundtrack")
+            return
+        }
+        #expect(prepared.frames.count == 22)
+        #expect(aligned.samples[Int(0.82 * 32_000)] > 0.5)
+        let shifted = try #require(try await H3MediaDecoder.decodeAudioIfPresent(
+            asset: AVURLAsset(url: combined), maxDuration: 1,
+            timelineStart: CMTime(seconds: 0.1, preferredTimescale: 600)))
+        let shiftedRate = try #require(shifted.sampleRate)
+        #expect(shifted.samples[Int(0.72 * Double(shiftedRate))] > 0.5)
+        let delayed = try #require(try await H3MediaDecoder.decodeAudioIfPresent(
+            asset: AVURLAsset(url: combined), maxDuration: 1,
+            timelineStart: CMTime(seconds: -0.1, preferredTimescale: 600)))
+        let delayedRate = try #require(delayed.sampleRate)
+        #expect(abs(delayed.samples[Int(0.05 * Double(delayedRate))]) < 0.05)
+        #expect(delayed.samples[Int(0.92 * Double(delayedRate))] > 0.5)
+    }
+
+    @Test func shortReferenceSharesOneTimelineAcrossEncoders() throws {
+        let first = H3KeyframeImage(width: 768, height: 768,
+                                   pixels: Array(repeating: 0, count: 768 * 768 * 3))
+        let last = H3KeyframeImage(width: 768, height: 768,
+                                  pixels: Array(repeating: 255, count: 768 * 768 * 3))
+        let soundtrack = H3AudioBuffer(channels: 1, frameCount: 32_000,
+                                       samples: Array(repeating: 0.5, count: 32_000), sampleRate: 32_000)
+        let input = H3VideoReference(frames: Array(repeating: first, count: 12) + [last], audio: soundtrack)
+        let normalized = try H3ReferenceNormalizer.normalize([.video(input)], numFrames: 39)
+        guard case .video(let clip) = try #require(normalized.first) else {
+            Issue.record("Missing video reference")
+            return
+        }
+        #expect(clip.frames.count == 22)
+        #expect(clip.frames[12].pixels.first == 255)
+        #expect(clip.frames.last?.pixels.first == 255)
+        #expect(clip.audio?.frameCount == 17_333)
+    }
+
     @Test func firstAndLastThroughWireAndPacking() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -549,7 +858,8 @@ import Testing
             Issue.record("Reference order changed")
             return
         }
-        #expect(clip.frames.count == 24 && clip.fps == 24)
+        #expect(clip.frames.count == 22 && clip.fps == 24)
+        #expect(clip.audio?.frameCount == 29_333)
         #expect(clip.audio?.sampleRate == 32_000 && clip.audio?.channels == 2)
         #expect(clip.frames.first?.width == 768)
         #expect(picture.image.width == 4096 && picture.image.height == 2048)

@@ -321,9 +321,9 @@ struct GenerationPlan {
     /// refusal (AppModel.memoryBlocker); nil when it fits or the model is not measured.
     /// `heldElsewhere` is what the app's engine holds now: its last model stays loaded between
     /// jobs. Less than a gigabyte is its own setup (Metal, MLX), not a model, and is not counted.
-    func memoryBlocker(memory: Double, models: [ModelDescriptor], loraGigabytes: Double = 0, heldElsewhere: Double = 0) -> String? {
+    func memoryBlocker(memory: Double, models: [ModelDescriptor], loraGigabytes: Double = 0, heldElsewhere: Double = 0, hubCache: URL? = nil) -> String? {
         func estimate(lowMemory: Bool, references: Double) -> Double? {
-            MemoryEstimate.peak(model: model, size: size, frames: frames, references: references, lowMemory: lowMemory, memory: memory)
+            MemoryEstimate.peak(model: model, size: size, frames: frames, references: references, lowMemory: lowMemory, memory: memory, hubCache: hubCache)
         }
         guard let peak = estimate(lowMemory: lowMemory, references: references) else { return nil }
         let held = heldElsewhere >= Self.idleEngine ? heldElsewhere : 0

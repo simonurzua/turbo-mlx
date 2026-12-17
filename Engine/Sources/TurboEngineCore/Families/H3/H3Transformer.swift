@@ -77,7 +77,11 @@ public struct H3TransformerConfig: Codable, Sendable {
 final class H3RotaryPosEmbed {
     let invFreq: MLXArray
 
-    init(ropeFreqDim: Int, ropeTheta: Float) {
+    init(ropeFreqDim: Int, ropeTheta: Float, inverseFrequencies: MLXArray? = nil) {
+        if let inverseFrequencies {
+            invFreq = inverseFrequencies.asType(.float32)
+            return
+        }
         let exponents = stride(from: 0, to: 2 * ropeFreqDim, by: 2).map {
             Float($0) / Float(2 * ropeFreqDim)
         }
@@ -325,14 +329,14 @@ final class H3TransformerBlock: Module {
     @ModuleInfo(key: "ff") var ff: H3FeedForward
     @ModuleInfo(key: "adaln_proj") var adalnProj: H3AdaLNModulation?
 
-    init(config: H3TransformerConfig, compact: Bool = false) {
+    init(config: H3TransformerConfig, compact: Bool = false, gateFirst: Bool = false) {
         _norm1.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.normEps)
         _attn.wrappedValue = H3Attention(
             hiddenSize: config.hiddenSize, heads: config.numAttentionHeads,
             headDim: config.attentionHeadDim, qkNormEps: config.qkNormEps
         )
         _norm2.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.normEps)
-        _ff.wrappedValue = H3FeedForward(dim: config.hiddenSize, innerDim: config.ffnDim, gateFirst: compact)
+        _ff.wrappedValue = H3FeedForward(dim: config.hiddenSize, innerDim: config.ffnDim, gateFirst: compact || gateFirst)
         _adalnProj.wrappedValue = compact ? nil : H3AdaLNModulation(
             timeEmbedDim: config.timeEmbedDim, hiddenSize: config.hiddenSize
         )
@@ -384,9 +388,11 @@ public final class H3Transformer: Module {
     @ModuleInfo(key: "proj_out") var projOut: Linear
     @ModuleInfo(key: "audio_proj_out") var audioProjOut: Linear
 
-    public init(config: H3TransformerConfig, compact: Bool = false) {
+    public init(config: H3TransformerConfig, compact: Bool = false, packedGateFirst: Bool = false,
+                rotaryInverseFrequencies: MLXArray? = nil) {
         self.config = config
-        rope = H3RotaryPosEmbed(ropeFreqDim: config.ropeFreqDim, ropeTheta: config.ropeTheta)
+        rope = H3RotaryPosEmbed(ropeFreqDim: config.ropeFreqDim, ropeTheta: config.ropeTheta,
+                                inverseFrequencies: rotaryInverseFrequencies)
 
         _projIn.wrappedValue = Linear(config.videoPatchDim, config.hiddenSize, bias: true)
         _audioProjIn.wrappedValue = Linear(config.audioInChannels, config.hiddenSize, bias: true)
@@ -394,8 +400,8 @@ public final class H3Transformer: Module {
         _timeEmbedder.wrappedValue = compact ? nil : H3TimeEmbedder(
             freqDim: config.freqDim, hiddenDim: config.timeEmbedHiddenDim, outDim: config.timeEmbedDim
         )
-        _tokenRefiner.wrappedValue = H3TokenRefiner(config: config, gateFirst: compact)
-        _blocks.wrappedValue = (0..<config.numLayers).map { _ in H3TransformerBlock(config: config, compact: compact) }
+        _tokenRefiner.wrappedValue = H3TokenRefiner(config: config, gateFirst: compact || packedGateFirst)
+        _blocks.wrappedValue = (0..<config.numLayers).map { _ in H3TransformerBlock(config: config, compact: compact, gateFirst: packedGateFirst) }
         _normOut.wrappedValue = H3AdaLNOut(
             hiddenSize: config.hiddenSize, timeEmbedDim: config.timeEmbedDim, eps: config.finalNormEps, compact: compact
         )
@@ -461,7 +467,9 @@ public final class H3Transformer: Module {
         for (index, block) in blocks.enumerated() {
             x = block(x, temb: temb, adalnIndices: adalnIndices, rotary: rotary,
                       cached: compactModulation?.block(index, times: timesteps))
-            if compactModulation != nil { eval(x) }
+            // Ref2VA carries long visual and audio sequences. Materialize each block so
+            // its temporary attention and MLP arrays can be released before the next.
+            if compactModulation != nil || layout.packedGatherOrder != nil { eval(x) }
         }
 
         // 5. Output norm (indexed per row by timestep), then both float32 heads over every row;

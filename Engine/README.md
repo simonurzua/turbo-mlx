@@ -269,7 +269,7 @@ Durations snap to the nearest valid `17n + 5` frames within the requested 1–15
 
 ### Ref2VA with images, movies and sound
 
-Select **MiniMax H3 Ref2VA Q4** in the model list (its download uses the original BF16 repository),
+Select **MiniMax H3 Ref2VA Q4** in the model list (its download uses the prequantized [gabrielrocco MLX package](https://huggingface.co/gabrielrocco/MiniMax-H3-Ref2VA-MLX-Serve-4bit)),
 or add a prepared folder with **Add Model… → Local Folder → MiniMax H3 Ref2VA Q4**. The root can be the
 same as FL2VA. Use the References section to add files or history results. Arrange them
 before writing the prompt. The app copies each source into its References folder to keep
@@ -292,7 +292,10 @@ paths or history identifiers, with the helper's 100 MB combined attachment limit
 
 Try one still first. Images use a 2048-pixel short edge and videos use their own canvas,
 regardless of output size. A reference video needs at least 13 frames after conversion
-to 24 fps. Movies and audio are limited to the generated duration. With 36 GB, start
+to 24 fps. Movies and audio are limited to the generated duration. The two visual
+encoders use the same VAE-compatible interval, trimming longer references or repeating
+the last frame of a short reference. Its soundtrack is cut to the retained source interval.
+With 36 GB, start
 with Save memory enabled and monitor memory pressure. The file size check alone cannot
 predict the peak with references.
 

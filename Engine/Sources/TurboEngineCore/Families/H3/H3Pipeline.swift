@@ -234,6 +234,14 @@ public final class H3Pipeline {
             prompt: prompt, references: presentationReferences, tokenizer: tokenizer)
         let layout = try presentation.multimodalLayout()
 
+        if H3CompactCheckpoint.isRef(modelDirectory) {
+            var weights = try H3CompactCheckpoint.tensors(modelDirectory, file: "text_encoder", format: "qwen3-vl-conditioner")
+                .filter { $0.key.hasPrefix("model.") }
+            let encoder = Qwen3VLTextEncoder(config: Qwen3VLTextConfig(), numLayers: 0)
+            let embeds = try encoder.encodeCompact(MLXArray(presentation.tokenIds).expandedDimensions(axis: 0),
+                imageEmbeds: imageEmbeds, deepstack: deepstack, layout: layout, weights: &weights, bits: 4)
+            return (embeds, presentation.tokenTags)
+        }
         let encoder = try H3WeightLoader.loadTextEncoder(
             modelDirectory: modelDirectory, quantization: quantization)
 
@@ -287,13 +295,11 @@ public final class H3Pipeline {
                 case .audio: continue
                 case .image(let entry): frames = [entry.image]
                 case .video(let entry):
-                    // Snap *down* to `17n + 5` so the VAE encodes without padding. `max(1, ...)`
-                    // can nominate more frames than the reference carries, which the reference
-                    // implementation resolves by slicing — so does this.
-                    let count = entry.frames.count
-                    let chunks = max(1, floorDivide(count - H3Constants.latentsPerChunk, H3Constants.framesPerChunk))
-                    let wanted = chunks * H3Constants.framesPerChunk + H3Constants.latentsPerChunk
-                    frames = Array(entry.frames.prefix(wanted))
+                    guard entry.frames.count >= H3Constants.framesPerChunk + H3Constants.latentsPerChunk,
+                          entry.frames.count % H3Constants.framesPerChunk == H3Constants.latentsPerChunk else {
+                        throw H3Error.invalidInput("Reference video must be normalized to 17n + 5 frames before encoding.")
+                    }
+                    frames = entry.frames
                 }
                 let (height, width) = (frames[0].height, frames[0].width)
                 var pixels = MLXArray(frames.flatMap(\.pixels), [frames.count, height, width, 3])
@@ -366,13 +372,6 @@ public final class H3Pipeline {
         }
         return H3EncodedReferences(
             conditionLatents: conditionLatents, audioRows: audioRows, blocks: blocks)
-    }
-
-    /// Python's floor division, which the reference's `(T - 5) // 17` relies on for short clips.
-    private func floorDivide(_ numerator: Int, _ denominator: Int) -> Int {
-        let quotient = numerator / denominator
-        return (numerator % denominator != 0 && (numerator < 0) != (denominator < 0))
-            ? quotient - 1 : quotient
     }
 
     // MARK: - Generation
@@ -570,6 +569,11 @@ public final class H3Pipeline {
             audioRows = try audioScheduler.step(
                 modelOutput: generatedAudioVelocity, timestep: audioT, sample: audioRows)
             eval(videoRows, audioRows)
+            if isRef2VA {
+                guard all(isFinite(videoRows)).item(Bool.self), all(isFinite(audioRows)).item(Bool.self) else {
+                    throw H3Error.generationFailed("Ref2VA produced invalid latents at step \(step + 1).")
+                }
+            }
             progress(step + 1, stepCount)
             if (step + 1) % 5 == 0 { Memory.clearCache() }
         }
@@ -594,6 +598,9 @@ public final class H3Pipeline {
         latents = latents * vStd + vMean
 
         var video = videoVAE.decode(latents)  // (1, 3, F, H, W), ImageNet space
+        if isRef2VA, !all(isFinite(video)).item(Bool.self) {
+            throw H3Error.generationFailed("Ref2VA video decoder produced invalid pixels.")
+        }
         let pMean = MLXArray(H3Constants.pixelMean).reshaped(1, -1, 1, 1, 1)
         let pStd = MLXArray(H3Constants.pixelStd).reshaped(1, -1, 1, 1, 1)
         video = clip(video.asType(.float32) * pStd + pMean, min: 0.0, max: 1.0)
@@ -610,6 +617,9 @@ public final class H3Pipeline {
         audioLatentTensor = audioLatentTensor * aStd + aMean
         let waveform = try audioVAE.decode(audioLatentTensor)  // (2, samples)
         eval(waveform)
+        if isRef2VA, !all(isFinite(waveform)).item(Bool.self) {
+            throw H3Error.generationFailed("Ref2VA audio decoder produced invalid samples.")
+        }
         Memory.clearCache()
 
         return H3GenerationResult(
