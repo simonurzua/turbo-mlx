@@ -301,7 +301,7 @@ final class AppModel {
         let custom = defaults.data(forKey: Keys.customModels)
             .flatMap { try? JSONDecoder().decode([ModelDescriptor].self, from: $0) } ?? []
         let catalog = ModelCatalog.builtIn + custom
-        let selectedID = defaults.string(forKey: Keys.selectedModel) ?? ModelCatalog.defaultModelID
+        let selectedID = Self.currentModelID(defaults.string(forKey: Keys.selectedModel) ?? ModelCatalog.defaultModelID)
         models = catalog
         selectedModelID = selectedID
 
@@ -314,10 +314,10 @@ final class AppModel {
         // The controls open on the draft, as the "+" left it.
         if let data = defaults.data(forKey: Keys.draftSettings),
            let saved = try? JSONDecoder().decode(GenerationSettings.self, from: data),
-           let modelID = defaults.string(forKey: Keys.draftModel),
-           catalog.contains(where: { $0.id == modelID }) || LocalApp.drawThings.owns(modelID) {
+           let savedModelID = defaults.string(forKey: Keys.draftModel),
+           catalog.contains(where: { $0.id == Self.currentModelID(savedModelID) }) || LocalApp.drawThings.owns(savedModelID) {
             settings = saved
-            selectedModelID = modelID
+            selectedModelID = Self.currentModelID(savedModelID)
         }
         draft = (settings, selectedModelID)
 
@@ -371,7 +371,12 @@ final class AppModel {
 
     /// A model of the list, or one of Draw Things' (which are not kept in it: its server says which).
     func model(id: String) -> ModelDescriptor? {
-        models.first { $0.id == id } ?? ModelCatalog.drawThingsModel(id: id)
+        models.first { $0.id == id } ?? models.first { $0.id == Self.currentModelID(id) }
+            ?? ModelCatalog.drawThingsModel(id: id)
+    }
+
+    private static func currentModelID(_ id: String) -> String {
+        id == "MiniMaxAI/MiniMax-H3" ? ModelDescriptor.compactH3Repo : id
     }
 
     /// Draw Things' models, as the picker lists them.

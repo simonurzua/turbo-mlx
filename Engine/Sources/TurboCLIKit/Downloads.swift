@@ -12,7 +12,7 @@ struct DownloadPart: Equatable, Sendable {
         guard let repo = model.repo else { return [] }
         let revision = model.revision ?? "main"
         if quality { return [DownloadPart(repo: repo, revision: revision, patterns: model.family.qualityFiles)] }
-        var parts = [DownloadPart(repo: repo, revision: revision, patterns: model.family.downloadPatterns)]
+        var parts = [DownloadPart(repo: repo, revision: revision, patterns: model.downloadPatterns)]
         if let companion = model.family.companion {
             parts.append(DownloadPart(repo: companion.repo, revision: companion.revision, patterns: companion.patterns))
         }

@@ -30,6 +30,27 @@ import Testing
         try #require(CGImageDestinationFinalize(dest))
     }
 
+    @Test func compactFL2VAUsesPublishedFiles() throws {
+        let descriptor = try #require(ModelCatalog.builtIn.first { $0.family == .h3 })
+        #expect(descriptor.repo == ModelDescriptor.compactH3Repo)
+        #expect(descriptor.defaultSteps == 30)
+        let part = try #require(DownloadPart.parts(for: descriptor).first)
+        #expect(part.patterns.contains("adaln_cache.safetensors"))
+        #expect(!part.patterns.contains("transformer/*.safetensors"))
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for file in ModelDescriptor.compactH3Files {
+            try Data().write(to: root.appending(path: file))
+        }
+        let config = Data(#"{"model_type":"minimax_h3","partition":"fl2va"}"#.utf8)
+        try config.write(to: root.appending(path: "config.json"))
+        #expect(ModelLocator.isComplete(root, family: .h3))
+        #expect(!ModelLocator.isComplete(root, family: .h3Ref))
+        try FileManager.default.removeItem(at: root.appending(path: "adaln_cache.safetensors"))
+        #expect(!ModelLocator.isComplete(root, family: .h3))
+    }
+
     @Test func firstAndLastThroughWireAndPacking() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -96,6 +117,37 @@ import Testing
         options.fps = 24
         options.images = ["one.png", "extra.png"]
         #expect(throws: CLIError.self) { try plan() }
+    }
+
+    @Test(.enabled(if: H3Tests.metalReady)) func compactModulationUsesCorrectTimestepSlots() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Device.withDefaultDevice(.gpu) {
+            var config = H3TransformerConfig()
+            config.hiddenSize = 2
+            config.numLayers = 1
+            let video = H3Scheduler(shift: 12)
+            let audio = H3Scheduler(shift: 3)
+            try video.setTimesteps(numInferenceSteps: 31)
+            try audio.setTimesteps(numInferenceSteps: 31)
+            let blocks = MLXArray((0..<(30 * 9 * 12)).map(Float.init), [30, 9, 12])
+            let final = MLXArray((0..<(30 * 3 * 4)).map(Float.init), [30, 3, 4])
+            try MLX.save(arrays: [
+                "video_sigmas": MLXArray(video.sigmas), "audio_sigmas": MLXArray(audio.sigmas),
+                "blocks.0.modulations": blocks, "final_modulations": final,
+            ], metadata: ["format": "mere.run.minimax-h3-adaln-cache",
+                          "source_revision": "ec19cc6daf5d8add9417c18e86b6b58cc6c55027"],
+                url: root.appending(path: "adaln_cache.safetensors"))
+            let cache = try H3CompactModulation(root: root, config: config)
+            let step = 9
+            let times = [video.timesteps[step], audio.timesteps[step]]
+            let expected = blocks[step, 0..<6].split(parts: 6, axis: -1)
+            for (value, wanted) in zip(cache.block(0, times: times), expected) {
+                #expect(value.asArray(Float.self) == wanted.asArray(Float.self))
+            }
+            #expect(cache.output(times: times).asArray(Float.self) == final[step, 0..<2].asArray(Float.self))
+        }
     }
 
     @Test(.enabled(if: H3Tests.metalReady)) func q4ExportReloadAndForward() throws {

@@ -246,9 +246,12 @@ The runtime folder needs the following files. For Ref2VA replace `transformer` w
   the original `vae/` and `audio_vae/` configs and weights. The image encoder and the
   video and audio decoders run in their respective floating-point precisions.
 
-In the app, select **MiniMax H3 FL2VA Q4** in the model list and download it: the app fetches
-the official bf16 folders from `MiniMaxAI/MiniMax-H3` and runs this exporter on the download
-before the model counts as installed. A folder prepared by hand can instead be added with
+In the app, **MiniMax H3 FL2VA Q4** downloads the pinned
+[Sawfwair native MLX package](https://huggingface.co/Sawfwair/MiniMax-H3-FL2VA-MLX-4bit)
+directly (46.2 GB). It uses a Q4 transformer, Q8 conditioner loaded layer by layer, and
+precomputed AdaLN modulation tables. Thirty transformer calls use the shipped schedule;
+other step counts interpolate the cached modulation. The published native runtime measured
+27.8 GB in a 512 × 512, 56-frame clip; Turbo MLX's peak and output remain to be measured. A folder prepared by hand can instead be added with
 **Add Model… → Local Folder → MiniMax H3 FL2VA Q4**, selecting the root containing these
 folders. The command line also accepts the root directly. A first real test can use
 
@@ -266,7 +269,7 @@ Durations snap to the nearest valid `17n + 5` frames within the requested 1–15
 
 ### Ref2VA with images, movies and sound
 
-Select **MiniMax H3 Ref2VA Q4** in the model list (its download shares the FL2VA snapshot),
+Select **MiniMax H3 Ref2VA Q4** in the model list (its download uses the original BF16 repository),
 or add a prepared folder with **Add Model… → Local Folder → MiniMax H3 Ref2VA Q4**. The root can be the
 same as FL2VA. Use the References section to add files or history results. Arrange them
 before writing the prompt. The app copies each source into its References folder to keep

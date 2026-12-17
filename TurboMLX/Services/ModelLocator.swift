@@ -99,6 +99,11 @@ nonisolated struct ModelLocator: Sendable {
     /// there too: an interrupted download can leave a snapshot with weights but no tokenizer.
     static func isComplete(_ folder: URL, family: ModelFamily) -> Bool {
         let fileManager = FileManager.default
+        if family == .h3, hasFiles(ModelDescriptor.compactH3Files, in: folder) {
+            guard let data = try? Data(contentsOf: folder.appending(path: "config.json")),
+                  let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+            return config["model_type"] as? String == "minimax_h3" && config["partition"] as? String == "fl2va"
+        }
         guard hasFiles(family.requiredFiles, in: folder) else { return false }
         if let tokenizer = family.tokenizerFile, !fileManager.fileExists(atPath: folder.appending(path: tokenizer).path) {
             return false

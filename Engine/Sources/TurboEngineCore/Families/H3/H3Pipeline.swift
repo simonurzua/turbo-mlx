@@ -64,7 +64,7 @@ public final class H3Pipeline {
         _ prompt: String, keyframes: [H3KeyframeImage] = [], quantization: H3Quantization
     ) throws -> (embeds: MLXArray, tags: [Int32]) {
         let tokenizer = try BPETokenizer(
-            folder: modelDirectory.appendingPathComponent("tokenizer")
+            folder: H3CompactCheckpoint.tokenizerFolder(modelDirectory)
         )
 
         var imageEmbeds: MLXArray?
@@ -95,6 +95,14 @@ public final class H3Pipeline {
             prompt: prompt, imageGrids: imageGrids, tokenizer: tokenizer)
         let layout = try presentation.multimodalLayout()
 
+        if H3CompactCheckpoint.exists(modelDirectory) {
+            var weights = try H3CompactCheckpoint.tensors(modelDirectory, file: "text_encoder", format: "qwen3-vl-conditioner")
+                .filter { $0.key.hasPrefix("model.") }
+            let encoder = Qwen3VLTextEncoder(config: Qwen3VLTextConfig(), numLayers: 0)
+            let embeds = try encoder.encodeCompact(MLXArray(presentation.tokenIds).expandedDimensions(axis: 0),
+                imageEmbeds: imageEmbeds, deepstack: deepstack, layout: layout, weights: &weights)
+            return (embeds, presentation.tokenTags)
+        }
         let encoder = try H3WeightLoader.loadTextEncoder(
             modelDirectory: modelDirectory, quantization: quantization)
 
@@ -169,7 +177,7 @@ public final class H3Pipeline {
         _ prompt: String, references: [H3Reference], quantization: H3Quantization, isCancelled: () -> Bool
     ) throws -> (embeds: MLXArray, tags: [Int32]) {
         let tokenizer = try BPETokenizer(
-            folder: modelDirectory.appendingPathComponent("tokenizer"))
+            folder: H3CompactCheckpoint.tokenizerFolder(modelDirectory))
 
         // Prepare every reference's vision blocks first, so the tower is loaded once and freed
         // before the Q4 text stack lands.
@@ -372,6 +380,9 @@ public final class H3Pipeline {
         _ request: H3GenerationRequest, phase: (GenerationPhase) -> Void,
         progress: (Int, Int) -> Void, isCancelled: () -> Bool
     ) throws -> H3GenerationResult {
+        let previousCacheLimit = Memory.cacheLimit
+        if H3CompactCheckpoint.exists(modelDirectory) { Memory.cacheLimit = min(previousCacheLimit, 1 << 30) }
+        defer { Memory.cacheLimit = previousCacheLimit }
         // 1. Geometry. The first keyframe (if any) is the geometry anchor: it sets the canvas
         // aspect and is stretched onto it; a second keyframe follows and is cover-cropped.
         let anchors = request.anchors

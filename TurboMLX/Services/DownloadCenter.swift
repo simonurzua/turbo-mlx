@@ -82,7 +82,7 @@ final class DownloadCenter {
         active[model.id] = Progress(total: model.sizeBytes ?? 0)
         let hubCache = locator.hubCache
         var parts = [Part(downloader: HubDownloader(repo: repo, hubCache: hubCache, revision: model.revision ?? "main"),
-                          patterns: model.family.downloadPatterns, companion: nil)]
+                          patterns: model.downloadPatterns, companion: nil)]
         if let companion = model.family.companion {
             parts.append(Part(downloader: HubDownloader(repo: companion.repo, hubCache: hubCache, revision: companion.revision),
                               patterns: companion.patterns, companion: companion.repo))
@@ -96,7 +96,7 @@ final class DownloadCenter {
                 self?.update(model, total: listings.reduce(0) { $0 + $1.listing.totalBytes })
                 // H3's Q4 export lands beside the bf16 files it was made from: about 40 GB more
                 // (the int4 transformer and text encoder), counted before anything downloads.
-                let exportHeadroom: Int64 = model.family.isH3 ? Int64(40) << 30 : 0
+                let exportHeadroom: Int64 = model.family.isH3 && !model.isCompactH3 ? Int64(40) << 30 : 0
                 try Self.checkSpace(for: listings.reduce(0) { $0 + $1.part.downloader.bytesMissing(from: $1.listing) } + exportHeadroom,
                                     in: hubCache)
                 var done: Int64 = 0
@@ -119,7 +119,7 @@ final class DownloadCenter {
                 // bundled engine exports their int4 Q4 components in the snapshot first. A
                 // snapshot that already holds them (the other H3 entry's download made them)
                 // is recognized complete and skips the exporter.
-                if model.family.isH3, locator.installedLocation(of: model) == nil {
+                if model.family.isH3, !model.isCompactH3, locator.installedLocation(of: model) == nil {
                     guard let snapshot else { throw Problem.incomplete(family: model.family.displayName) }
                     try await Self.exportH3(snapshot, ref2va: model.family == .h3Ref)
                 }

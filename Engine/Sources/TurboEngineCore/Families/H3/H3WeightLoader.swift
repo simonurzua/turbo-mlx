@@ -80,6 +80,16 @@ public enum H3WeightLoader {
     /// The inference path accepts only the Swift port's int4 exports. Missing files
     /// must never trigger an implicit load of the original full-precision checkpoint.
     static func loadTransformer(modelDirectory: URL, quantization: H3Quantization, component: String = "transformer") throws -> H3Transformer {
+        if component == "transformer", H3CompactCheckpoint.exists(modelDirectory) {
+            let config = H3TransformerConfig()
+            let model = H3Transformer(config: config, compact: true)
+            let raw = try H3CompactCheckpoint.tensors(modelDirectory, file: component, format: "inference-transformer")
+            let weights = try H3CompactCheckpoint.transformerWeights(raw)
+            H3CompactCheckpoint.configureQuantized(model, weights: weights, bits: 4)
+            try apply(weights: weights, to: model, component: "compact transformer")
+            model.compactModulation = try H3CompactModulation(root: modelDirectory, config: config)
+            return model
+        }
         let config = try H3TransformerConfig.load(from: modelDirectory.appending(path: component + "/config.json"))
         let model = H3Transformer(config: config)
         try loadQ4(model, root: modelDirectory, component: component, quantization: quantization)
@@ -207,6 +217,19 @@ extension H3WeightLoader {
     public static func loadVisionTower(
         modelDirectory: URL, dtype: DType = .bfloat16, preferExport: Bool = true
     ) throws -> Qwen3VLVisionTower {
+        if H3CompactCheckpoint.exists(modelDirectory) {
+            let model = Qwen3VLVisionTower(config: Qwen3VLVisionConfig())
+            let raw = try H3CompactCheckpoint.tensors(modelDirectory, file: "text_encoder", format: "qwen3-vl-conditioner")
+            var weights = Dictionary(uniqueKeysWithValues: raw.compactMap { key, value in
+                key.hasPrefix("visual.") ? (String(key.dropFirst(7)).replacingOccurrences(of: "patch_embed.proj.", with: "patch_embed."), value) : nil
+            })
+            if let patch = weights["patch_embed.weight"] {
+                weights["patch_embed.weight"] = patch.reshaped(patch.dim(0), -1)
+            }
+            H3CompactCheckpoint.configureQuantized(model, weights: weights, bits: 8)
+            try apply(weights: weights, to: model, component: "compact vision tower")
+            return model
+        }
         let directory = modelDirectory.appendingPathComponent("text_encoder")
         let config = try Qwen3VLVisionConfig.load(from: directory.appendingPathComponent("config.json"))
         let model = Qwen3VLVisionTower(config: config)

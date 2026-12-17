@@ -214,7 +214,8 @@ struct Session {
     func generate(_ options: GenerateOptions, backend: GenerationBackend) throws {
         let local = URL(fileURLWithPath: options.model, isDirectory: true).standardizedFileURL
         let model: ModelDescriptor
-        if FileManager.default.fileExists(atPath: local.appending(path: "mlx-prequantized/int4").path) {
+        if FileManager.default.fileExists(atPath: local.appending(path: "mlx-prequantized/int4").path)
+            || FileManager.default.fileExists(atPath: local.appending(path: "adaln_cache.safetensors").path) {
             let family: ModelFamily = options.references.isEmpty ? .h3 : .h3Ref
             guard ModelLocator.isComplete(local, family: family) else {
                 if family == .h3, ModelLocator.isComplete(local, family: .h3Ref) {

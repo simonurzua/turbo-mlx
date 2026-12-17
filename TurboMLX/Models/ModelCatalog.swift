@@ -355,6 +355,27 @@ nonisolated struct ModelDescriptor: Identifiable, Hashable, Codable, Sendable {
         }
     }
 
+    static let compactH3Repo = "Sawfwair/MiniMax-H3-FL2VA-MLX-4bit"
+    static let compactH3Files = ["config.json", "transformer.safetensors", "text_encoder.safetensors",
+                                 "adaln_cache.safetensors", "video_vae.safetensors", "audio_vae.safetensors",
+                                 "tokenizer.json", "tokenizer_config.json"]
+    var isCompactH3: Bool {
+        guard family == .h3 else { return false }
+        if repo == Self.compactH3Repo { return true }
+        if case .local(let path) = source {
+            return ModelLocator.hasFiles(Self.compactH3Files, in: URL(fileURLWithPath: path))
+        }
+        return false
+    }
+
+    var downloadPatterns: [String] {
+        if isCompactH3 {
+            return Self.compactH3Files + ["LICENSE", "NOTICE", "README.md", "MODIFICATIONS.md",
+                                           "SOURCE_MANIFEST.json", "SHA256SUMS", "transformer.conversion.json"]
+        }
+        return family.downloadPatterns
+    }
+
     var repo: String? {
         if case .huggingFace(let repo) = source { repo } else { nil }
     }
@@ -416,7 +437,8 @@ nonisolated struct ModelDescriptor: Identifiable, Hashable, Codable, Sendable {
         case .ideogram46: 12
         case .qwenImage, .qwenImageEdit: 20
         case .senseNova: 8
-        case .h3, .h3Ref: 19
+        case .h3: isCompactH3 ? 30 : 19
+        case .h3Ref: 19
         case .ltx2, .ltx25: 8
         case .seedVR2: 1
         case .idol: 50
@@ -652,20 +674,15 @@ enum ModelCatalog {
             recommendedMemoryGB: 32,
             isBuiltIn: true
         ),
-        // MiniMax H3 (MiniMax-H3 Community License): the official bf16 diffusers repository. The
-        // engine reads only the Swift port's int4 Q4 exports, so the bundled turbo-engine makes
-        // them in the download's snapshot on this Mac (`DownloadCenter.exportH3`); the int4
-        // transformer alone is about 19 GB resident (the port's benchmark), each stage loads and
-        // releases in turn, and the real checkpoint's peak memory is still unmeasured: start
-        // with Save memory on a small canvas. The two entries share one snapshot: each download
-        // adds its own transformer to it.
+        // FL2VA is downloaded prequantized from Sawfwair, with the 31-point AdaLN cache.
+        // Ref2VA continues to use the official repository and the local int4 export.
         ModelDescriptor(
             name: "MiniMax H3 FL2VA Q4 · 36 GB RAM",
-            detail: "MiniMax's video model with sound: a clip from a prompt, or from first and last pictures. Downloads the bf16 checkpoint (144 GB) and exports it to Q4 on this Mac.",
+            detail: "MiniMax's video model with sound: a clip from a prompt, or from first and last pictures. Prequantized MLX Q4 transformer, Q8 text encoder and cached AdaLN (46 GB download).",
             family: .h3,
-            source: .huggingFace(repo: "MiniMaxAI/MiniMax-H3"),
-            revision: "12253298adb81e36757eabebb81d2ba1c0cc70cc",
-            sizeBytes: 144_036_353_946,
+            source: .huggingFace(repo: ModelDescriptor.compactH3Repo),
+            revision: "e1244ad93d60c737c7e0f065a1c9372f3de7caf8",
+            sizeBytes: 46_250_104_566,
             license: "MiniMax-H3 Community License",
             recommendedMemoryGB: 36,
             isBuiltIn: true

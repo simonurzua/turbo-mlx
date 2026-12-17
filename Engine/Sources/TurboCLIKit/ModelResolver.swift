@@ -18,7 +18,8 @@ extension ModelDescriptor {
 /// id that only one model has, in any case.
 enum ModelResolver {
     static func resolve(_ query: String, in models: [ModelDescriptor]) throws -> ModelDescriptor {
-        let wanted = query.lowercased()
+        let wanted = query.lowercased() == "minimaxai/minimax-h3"
+            ? ModelDescriptor.compactH3Repo.lowercased() : query.lowercased()
         if let exact = models.first(where: { $0.id.lowercased() == wanted || $0.shortID.lowercased() == wanted }) {
             return exact
         }

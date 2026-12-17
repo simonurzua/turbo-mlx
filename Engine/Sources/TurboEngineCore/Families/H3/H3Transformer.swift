@@ -253,16 +253,16 @@ final class H3AdaLNModulation: Module {
 /// Projection halves are SHIFT then SCALE (Wan/LTX2 output-layer order).
 final class H3AdaLNOut: Module {
     @ModuleInfo(key: "norm") var norm: RMSNorm
-    @ModuleInfo(key: "linear") var linear: Linear
+    @ModuleInfo(key: "linear") var linear: Linear?
 
-    init(hiddenSize: Int, timeEmbedDim: Int, eps: Float) {
+    init(hiddenSize: Int, timeEmbedDim: Int, eps: Float, compact: Bool = false) {
         _norm.wrappedValue = RMSNorm(dimensions: hiddenSize, eps: eps)
-        _linear.wrappedValue = Linear(timeEmbedDim, 2 * hiddenSize, bias: true)
+        _linear.wrappedValue = compact ? nil : Linear(timeEmbedDim, 2 * hiddenSize, bias: true)
     }
 
     /// x (B, seq, hidden); temb (T, timeEmbedDim) fp32; timestepIndices (seq,) int32.
-    func callAsFunction(_ x: MLXArray, temb: MLXArray, timestepIndices: MLXArray) -> MLXArray {
-        let projected = linear(silu(temb).asType(computeDType(linear)))
+    func callAsFunction(_ x: MLXArray, temb: MLXArray?, timestepIndices: MLXArray, cached: MLXArray? = nil) -> MLXArray {
+        let projected = cached ?? linear!(silu(temb!).asType(computeDType(linear!)))
         let split = projected.split(parts: 2, axis: -1)
         let shift = split[0].take(timestepIndices, axis: 0)
         let scale = split[1].take(timestepIndices, axis: 0)
@@ -319,9 +319,9 @@ final class H3TransformerBlock: Module {
     @ModuleInfo(key: "attn") var attn: H3Attention
     @ModuleInfo(key: "norm2") var norm2: RMSNorm
     @ModuleInfo(key: "ff") var ff: H3FeedForward
-    @ModuleInfo(key: "adaln_proj") var adalnProj: H3AdaLNModulation
+    @ModuleInfo(key: "adaln_proj") var adalnProj: H3AdaLNModulation?
 
-    init(config: H3TransformerConfig) {
+    init(config: H3TransformerConfig, compact: Bool = false) {
         _norm1.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.normEps)
         _attn.wrappedValue = H3Attention(
             hiddenSize: config.hiddenSize, heads: config.numAttentionHeads,
@@ -329,7 +329,7 @@ final class H3TransformerBlock: Module {
         )
         _norm2.wrappedValue = RMSNorm(dimensions: config.hiddenSize, eps: config.normEps)
         _ff.wrappedValue = H3FeedForward(dim: config.hiddenSize, innerDim: config.ffnDim)
-        _adalnProj.wrappedValue = H3AdaLNModulation(
+        _adalnProj.wrappedValue = compact ? nil : H3AdaLNModulation(
             timeEmbedDim: config.timeEmbedDim, hiddenSize: config.hiddenSize
         )
     }
@@ -337,11 +337,12 @@ final class H3TransformerBlock: Module {
     /// adalnIndices = timestepIndices * 3 + tokenTags, (seq,) int32.
     func callAsFunction(
         _ x: MLXArray,
-        temb: MLXArray,
+        temb: MLXArray?,
         adalnIndices: MLXArray,
-        rotary: (cos: MLXArray, sin: MLXArray)
+        rotary: (cos: MLXArray, sin: MLXArray),
+        cached: [MLXArray]? = nil
     ) -> MLXArray {
-        let modulation = adalnProj(temb)
+        let modulation = cached ?? adalnProj!(temb!)
         let (shiftMsa, scaleMsa, gateMsa) = (
             modulation[0].take(adalnIndices, axis: 0),
             modulation[1].take(adalnIndices, axis: 0),
@@ -371,27 +372,28 @@ public final class H3Transformer: Module {
     @ModuleInfo(key: "proj_in") var projIn: Linear
     @ModuleInfo(key: "audio_proj_in") var audioProjIn: Linear
     @ModuleInfo(key: "context_embedder") var contextEmbedder: Linear
-    @ModuleInfo(key: "time_embedder") var timeEmbedder: H3TimeEmbedder
+    @ModuleInfo(key: "time_embedder") var timeEmbedder: H3TimeEmbedder?
+    var compactModulation: H3CompactModulation?
     @ModuleInfo(key: "token_refiner") var tokenRefiner: H3TokenRefiner
     @ModuleInfo(key: "transformer_blocks") var blocks: [H3TransformerBlock]
     @ModuleInfo(key: "norm_out") var normOut: H3AdaLNOut
     @ModuleInfo(key: "proj_out") var projOut: Linear
     @ModuleInfo(key: "audio_proj_out") var audioProjOut: Linear
 
-    public init(config: H3TransformerConfig) {
+    public init(config: H3TransformerConfig, compact: Bool = false) {
         self.config = config
         rope = H3RotaryPosEmbed(ropeFreqDim: config.ropeFreqDim, ropeTheta: config.ropeTheta)
 
         _projIn.wrappedValue = Linear(config.videoPatchDim, config.hiddenSize, bias: true)
         _audioProjIn.wrappedValue = Linear(config.audioInChannels, config.hiddenSize, bias: true)
         _contextEmbedder.wrappedValue = Linear(config.textDim, config.hiddenSize, bias: true)
-        _timeEmbedder.wrappedValue = H3TimeEmbedder(
+        _timeEmbedder.wrappedValue = compact ? nil : H3TimeEmbedder(
             freqDim: config.freqDim, hiddenDim: config.timeEmbedHiddenDim, outDim: config.timeEmbedDim
         )
         _tokenRefiner.wrappedValue = H3TokenRefiner(config: config)
-        _blocks.wrappedValue = (0..<config.numLayers).map { _ in H3TransformerBlock(config: config) }
+        _blocks.wrappedValue = (0..<config.numLayers).map { _ in H3TransformerBlock(config: config, compact: compact) }
         _normOut.wrappedValue = H3AdaLNOut(
-            hiddenSize: config.hiddenSize, timeEmbedDim: config.timeEmbedDim, eps: config.finalNormEps
+            hiddenSize: config.hiddenSize, timeEmbedDim: config.timeEmbedDim, eps: config.finalNormEps, compact: compact
         )
         _projOut.wrappedValue = Linear(config.hiddenSize, config.videoPatchDim, bias: true)
         _audioProjOut.wrappedValue = Linear(config.hiddenSize, config.audioInChannels, bias: true)
@@ -446,18 +448,21 @@ public final class H3Transformer: Module {
         }
 
         // 3. One timestep embedding per distinct noise level, float32, shared by every AdaLN.
-        let temb = timeEmbedder(MLXArray(timesteps))
+        let temb = timeEmbedder?(MLXArray(timesteps))
 
         // 4. Row -> AdaLN table row.
         let adalnIndices = timestepIndices * Int32(H3AdaLNModulation.modalityCount) + layout.tokenTags
 
-        for block in blocks {
-            x = block(x, temb: temb, adalnIndices: adalnIndices, rotary: rotary)
+        for (index, block) in blocks.enumerated() {
+            x = block(x, temb: temb, adalnIndices: adalnIndices, rotary: rotary,
+                      cached: compactModulation?.block(index, times: timesteps))
+            if compactModulation != nil { eval(x) }
         }
 
         // 5. Output norm (indexed per row by timestep), then both float32 heads over every row;
         // rows of each modality selected after, by the contiguous layout.
-        x = normOut(x, temb: temb, timestepIndices: timestepIndices)
+        x = normOut(x, temb: temb, timestepIndices: timestepIndices,
+                    cached: compactModulation?.output(times: timesteps))
         x = x.asType(computeDType(projOut))
         let videoOut = projOut(x)[0]
         let audioOut = audioProjOut(x)[0]

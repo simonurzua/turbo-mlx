@@ -304,6 +304,52 @@ public final class Qwen3VLTextEncoder: Module {
         return (x, captured)
     }
 
+    /// The compact Q8 conditioner is larger than its activation working set. Read one
+    /// decoder layer at a time and release its weights after materializing the residual.
+    /// The caller constructs this encoder with zero resident decoder layers.
+    func encodeCompact(
+        _ tokenIds: MLXArray, imageEmbeds: MLXArray?, deepstack: [MLXArray],
+        layout: Qwen3VLMultimodalLayout?, weights: inout [String: MLXArray]
+    ) throws -> MLXArray {
+        guard let embedding = weights.removeValue(forKey: "model.embed_tokens.weight") else {
+            throw H3Error.weightLoadingFailed("Compact H3 text encoder is missing its embedding")
+        }
+        try H3WeightLoader.apply(weights: ["embed_tokens.weight": embedding], to: self, component: "compact text embedding")
+        var x = embedTokens(tokenIds).squeezed(axis: 0)
+        if let imageEmbeds, let layout {
+            var offset = 0
+            for run in layout.imageRuns {
+                x[run.start..<(run.start + run.count)] =
+                    imageEmbeds[offset..<(offset + run.count)].asType(x.dtype)
+                offset += run.count
+            }
+        }
+        let (cos, sin) = mropeTable(positions: layout?.positions, sequenceLength: tokenIds.dim(1))
+        x = x.expandedDimensions(axis: 0)
+        for index in 0..<H3Constants.textEncoderLayer {
+            let prefix = "model.layers.\(index)."
+            let layer = Qwen3VLDecoderLayer(config: config)
+            var parameters = [String: MLXArray]()
+            for key in Array(weights.keys) where key.hasPrefix(prefix) {
+                parameters[String(key.dropFirst(prefix.count))] = weights.removeValue(forKey: key)
+            }
+            H3CompactCheckpoint.configureQuantized(layer, weights: parameters, bits: 8)
+            try H3WeightLoader.apply(weights: parameters, to: layer, component: "compact text layer \(index)")
+            x = layer(x, cos: cos, sin: sin)
+            if index < deepstack.count, let layout {
+                var offset = 0
+                for run in layout.imageRuns {
+                    let range = run.start..<(run.start + run.count)
+                    x[0..., range] = x[0..., range] + deepstack[index][offset..<(offset + run.count)]
+                        .asType(x.dtype).expandedDimensions(axis: 0)
+                    offset += run.count
+                }
+            }
+            eval(x)
+        }
+        return x
+    }
+
     /// Run a contiguous slice of decoder layers over an already-embedded residual stream
     /// `(1, L, hidden)`. Parity harnesses feed a reference implementation's intermediate state
     /// through one layer to separate that layer's arithmetic from accumulated input drift.

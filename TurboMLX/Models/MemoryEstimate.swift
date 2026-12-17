@@ -39,6 +39,11 @@ nonisolated enum MemoryEstimate {
         if model.family.isH3, let folder = ModelLocator().installedLocation(of: model) {
             // A lower bound only. The port materializes each complete Q4 component in turn.
             // A catalog H3's folder is its download's snapshot, Q4 exports beside the bf16 files.
+            if ModelLocator.hasFiles(ModelDescriptor.compactH3Files, in: folder) {
+                // Published end-to-end footprint: 27.8 GB at 512x512, 56 frames.
+                // A reference footprint, not a measured scaling curve for this engine.
+                return 27_771_572_360.0 / Double(1 << 30)
+            }
             let directory = folder.appending(path: "mlx-prequantized/int4")
             let sizes = [model.family.h3Transformer, "text_encoder"].compactMap { name in
                 try? directory.appending(path: name + ".safetensors").resourceValues(forKeys: [.fileSizeKey]).fileSize
