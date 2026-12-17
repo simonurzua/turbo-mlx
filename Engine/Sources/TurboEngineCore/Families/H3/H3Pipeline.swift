@@ -597,7 +597,7 @@ public final class H3Pipeline {
         let pMean = MLXArray(H3Constants.pixelMean).reshaped(1, -1, 1, 1, 1)
         let pStd = MLXArray(H3Constants.pixelStd).reshaped(1, -1, 1, 1, 1)
         video = clip(video.asType(.float32) * pStd + pMean, min: 0.0, max: 1.0)
-        let frames = (video[0].transposed(1, 2, 3, 0) * 255.0).round().asType(.uint8)
+        let frames = (video.squeezed(axis: 0).transposed(1, 2, 3, 0) * 255.0).round().asType(.uint8)
         eval(frames)
         Memory.clearCache()
 

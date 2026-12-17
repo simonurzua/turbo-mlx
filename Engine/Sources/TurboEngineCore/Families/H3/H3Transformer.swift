@@ -434,13 +434,14 @@ public final class H3Transformer: Module {
         // per reference in request order, so it carries a gather that puts the same three streams
         // where they belong.
         let conditionRows = layout.numConditionVideoRows
+        let textRows = textStream.squeezed(axis: 0)
         var x: MLXArray
         if let order = layout.packedGatherOrder {
             x = concatenated(
-                [textStream[0], videoEmbeds.asType(streamType), audioEmbeds.asType(streamType)],
+                [textRows, videoEmbeds.asType(streamType), audioEmbeds.asType(streamType)],
                 axis: 0)[order].expandedDimensions(axis: 0)
         } else {
-            var pieces: [MLXArray] = [textStream[0]]
+            var pieces: [MLXArray] = [textRows]
             if conditionRows > 0 { pieces.append(videoEmbeds[..<conditionRows].asType(streamType)) }
             pieces.append(audioEmbeds.asType(streamType))
             pieces.append(videoEmbeds[conditionRows...].asType(streamType))
@@ -464,8 +465,8 @@ public final class H3Transformer: Module {
         x = normOut(x, temb: temb, timestepIndices: timestepIndices,
                     cached: compactModulation?.output(times: timesteps))
         x = x.asType(computeDType(projOut))
-        let videoOut = projOut(x)[0]
-        let audioOut = audioProjOut(x)[0]
+        let videoOut = projOut(x).squeezed(axis: 0)
+        let audioOut = audioProjOut(x).squeezed(axis: 0)
 
         if layout.packedGatherOrder != nil {
             // Interleaved layout: the rows of each modality are wherever their block put them, and

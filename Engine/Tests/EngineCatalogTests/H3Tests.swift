@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import ImageIO
 import MLX
+import MLXNN
 import Metal
 import Testing
 @testable import TurboCLIKit
@@ -231,6 +232,31 @@ import Testing
         }
     }
 
+    @Test(.enabled(if: H3Tests.metalReady)) func quantizedVisionEncodesWideFirstFrame() {
+        Device.withDefaultDevice(.gpu) {
+            var config = Qwen3VLVisionConfig()
+            config.depth = 1
+            config.numHeads = 2
+            config.hiddenSize = 128
+            config.intermediateSize = 128
+            config.outHiddenSize = 128
+            config.numPositionEmbeddings = 16
+            config.deepstackVisualIndexes = [0]
+            let tower = Qwen3VLVisionTower(config: config)
+            quantize(model: tower, groupSize: 64, bits: 8, filter: { path, module in
+                path != "patch_embed" && module is Linear
+            })
+            let image = H3KeyframeImage(width: 704, height: 384,
+                                        pixels: Array(repeating: 127, count: 704 * 384 * 3))
+            let (patches, gridH, gridW) = image.visionPatches()
+            let (embeds, taps) = tower(patches, gridH: gridH, gridW: gridW)
+            #expect(embeds.shape == [264, 128])
+            #expect(embeds.asArray(Float.self).allSatisfy { $0.isFinite })
+            #expect(taps.count == 1)
+            #expect(taps.first?.asArray(Float.self).allSatisfy { $0.isFinite } == true)
+        }
+    }
+
     private func makeTransformer(_ root: URL, component: String = "transformer") throws {
         let directory = root.appending(path: component)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -343,10 +369,14 @@ import Testing
         try MLX.save(arrays: weights, url: audioFolder.appending(path: "test.safetensors"))
     }
 
-    @Test(.enabled(if: H3Tests.metalReady)) func syntheticFL2VAWithBothFrames() async throws {
+    @Test(.enabled(if: H3Tests.metalReady), arguments: [22, 124])
+    func syntheticFL2VAWithKeyframes(requestedFrames: Int) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let movie = root.appending(path: "synthetic.mp4")
+        // The 22-frame run reproduces the reported first-frame-only, 704 × 384 request.
+        let width = requestedFrames == 22 ? 704 : 256
+        let height = requestedFrames == 22 ? 384 : 256
         try Device.withDefaultDevice(.gpu) {
             try makeTransformer(root)
             try makeConditioner(root)
@@ -357,9 +387,9 @@ import Testing
             try picture(first, red: true)
             try picture(last, red: false)
             let h3 = try H3VideoModel(folder: root)
-            var request = FamilyRequest(prompt: "x", seed: 42, width: 256, height: 256, steps: 1, guidance: 1,
-                                        flattenAlpha: false, frames: 124, fps: 24, imagePaths: [first.path])
-            request.lastImagePath = last.path
+            var request = FamilyRequest(prompt: "x", seed: 42, width: width, height: height, steps: 1, guidance: 1,
+                                        flattenAlpha: false, frames: requestedFrames, fps: 24, imagePaths: [first.path])
+            if requestedFrames == 124 { request.lastImagePath = last.path }
             var writer: VideoOutput?
             var count = 0, steps = 0, samples = 0
             let clip = try h3.generateVideo(request, phase: { _ in }, progress: { step, _ in steps = step },
@@ -367,17 +397,24 @@ import Testing
                 let sound = try #require(waveform)
                 #expect(rate == 32_000 && sound.dim(0) == 2)
                 samples = sound.dim(1)
-                writer = try VideoOutput(url: movie, width: 256, height: 256, fps: 24, audio: sound, sampleRate: rate)
+                writer = try VideoOutput(url: movie, width: width, height: height, fps: 24, audio: sound, sampleRate: rate)
             }, frames: { batch in
                 #expect(samples > 0)
-                #expect(batch.shape.dropFirst() == [256, 256, 3])
+                #expect(batch.shape.dropFirst() == [height, width, 3])
                 #expect(batch.dtype == .uint8)
                 try writer?.append(frames: batch)
                 count += batch.dim(0)
             })
-            #expect(steps == 1 && count == 124 && clip.frames == count && clip.fps == 24)
-            #expect(samples == 207 * 800)
-            try #require(writer).finish()
+            #expect(steps == 1 && count == requestedFrames && clip.frames == count && clip.fps == 24)
+            #expect(samples == H3Geometry.audioLatentNumFrames(requestedFrames) * 800)
+            let finished = try #require(writer)
+            try finished.finish()
+            // The engine also evaluates the first frame after writing the MP4, when it
+            // creates its poster. This catches deferred indexing failures during finalization.
+            let poster = movie.deletingPathExtension().appendingPathExtension("png")
+            try ImageOutput.writePNG(try #require(finished.firstFrame), to: poster,
+                                     source: .compositeWithTrainedAlgorithmicMedia, metadata: [:])
+            #expect(FileManager.default.fileExists(atPath: poster.path))
         }
         let asset = AVURLAsset(url: movie)
         let video = try await asset.loadTracks(withMediaType: .video)
@@ -401,6 +438,35 @@ import Testing
         let size = try H3ReferenceNormalizer.referenceImageSize(width: 320, height: 240)
         #expect(size.width == 2720 && size.height == 2048)
         #expect(throws: H3Error.self) { try H3ReferenceVideoProcessor.sampleConditionFrames(frameCount: 12) }
+    }
+
+    @Test(.enabled(if: H3Tests.metalReady)) func engineFinishesH3WithPoster() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Device.withDefaultDevice(.gpu) {
+            try makeTransformer(root)
+            try makeConditioner(root)
+            try makeVAEs(root)
+            let first = root.appending(path: "first.png")
+            try picture(first, red: true)
+            let movie = root.appending(path: "engine.mp4")
+            let poster = movie.deletingPathExtension().appendingPathExtension("png")
+            let data = try JSONSerialization.data(withJSONObject: [
+                "cmd": "generate", "id": "h3-poster",
+                "model": ["family": "minimax-h3-fl2va", "path": root.path, "low_ram": true],
+                "params": ["prompt": "x", "seed": 42, "width": 704, "height": 384,
+                           "steps": 1, "guidance": 1, "frames": 22, "fps": 24,
+                           "image": first.path, "output": movie.path],
+            ] as [String: Any])
+            let command = try Wire.command(from: String(decoding: data, as: UTF8.self))
+            Engine().generate(id: try #require(command.id), spec: try #require(command.model),
+                              params: try #require(command.params))
+            #expect(FileManager.default.fileExists(atPath: movie.path))
+            let source = try #require(CGImageSourceCreateWithURL(poster as CFURL, nil))
+            let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(image.width == 704 && image.height == 384)
+            #expect(Provenance.sourceType(of: poster) == .compositeWithTrainedAlgorithmicMedia)
+        }
     }
 
     @Test(.enabled(if: H3Tests.metalReady)) func ref2vaMixedMediaAndPartition() throws {

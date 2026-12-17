@@ -384,7 +384,8 @@ public final class Qwen3VLTextEncoder: Module {
         let masks = (0...2).map { axis in
             MLXArray(owner.map { Float($0 == axis ? 1 : 0) })
         }
-        let merged = perAxis[0] * masks[0] + perAxis[1] * masks[1] + perAxis[2] * masks[2]
+        let parts = perAxis.split(parts: 3, axis: 0).map { $0.squeezed(axis: 0) }
+        let merged = parts[0] * masks[0] + parts[1] * masks[1] + parts[2] * masks[2]
         return (cos(merged), sin(merged))
     }
 }

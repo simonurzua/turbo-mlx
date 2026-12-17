@@ -75,9 +75,13 @@ final class Qwen3VLVisionAttention: Module {
     func callAsFunction(_ x: MLXArray, cos: MLXArray, sin: MLXArray) -> MLXArray {
         let tokens = x.dim(0)
         let projected = qkv(x).reshaped(tokens, 3, heads, headDim)
-        var q = projected[0..., 0].asType(.float32)
-        var k = projected[0..., 1].asType(.float32)
-        let v = projected[0..., 2]
+        // Scalar indexing after a range uses MLX's Gather path, which sends
+        // null index metadata to Metal when API validation is enabled.
+        // Split the QKV axis instead; it selects exactly the same values.
+        let parts = projected.split(parts: 3, axis: 1)
+        var q = parts[0].squeezed(axis: 1).asType(.float32)
+        var k = parts[1].squeezed(axis: 1).asType(.float32)
+        let v = parts[2].squeezed(axis: 1)
 
         let cosB = cos.reshaped(tokens, 1, headDim)
         let sinB = sin.reshaped(tokens, 1, headDim)
@@ -97,7 +101,7 @@ final class Qwen3VLVisionAttention: Module {
             scale: 1.0 / Float(headDim).squareRoot(),
             mask: nil
         )
-        return proj(out[0].transposed(1, 0, 2).reshaped(tokens, heads * headDim))
+        return proj(out.squeezed(axis: 0).transposed(1, 0, 2).reshaped(tokens, heads * headDim))
     }
 }
 

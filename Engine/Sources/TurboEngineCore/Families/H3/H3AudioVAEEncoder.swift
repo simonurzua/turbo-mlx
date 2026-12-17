@@ -159,10 +159,11 @@ final class H3AudioCausalAttention: Module {
         let bias = concatenated([qBias, zeroKBias, vBias], axis: 0)
         let fused = qkv(x) + bias
         // (B, S, 3, H, D) -> three (B, H, S, D) for MLX's attention layout.
-        let parts = fused.reshaped(batch, sequence, 3, numHeads, headDim).transposed(2, 0, 3, 1, 4)
-        let query = parts[0]
-        let key = parts[1]
-        let value = parts[2]
+        let parts = fused.reshaped(batch, sequence, 3, numHeads, headDim).split(parts: 3, axis: 2)
+        // Use slices rather than scalar Gather on a transposed (non-contiguous) tensor.
+        let query = parts[0].squeezed(axis: 2).transposed(0, 2, 1, 3)
+        let key = parts[1].squeezed(axis: 2).transposed(0, 2, 1, 3)
+        let value = parts[2].squeezed(axis: 2).transposed(0, 2, 1, 3)
 
         let scale = 1.0 / Float(headDim).squareRoot()
         var out = MLXFast.scaledDotProductAttention(

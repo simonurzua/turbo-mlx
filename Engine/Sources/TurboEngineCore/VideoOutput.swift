@@ -133,7 +133,14 @@ public final class VideoOutput {
         let bgra = concatenated([frames[.ellipsis, 2 ..< 3], frames[.ellipsis, 1 ..< 2], frames[.ellipsis, 0 ..< 1],
                                  MLXArray.full([count, height, width, 1], values: MLXArray(UInt8(255)))], axis: -1)
         eval(bgra)
-        if firstFrame == nil { firstFrame = frames[0] }
+        if firstFrame == nil {
+            // H3 can return strided RGB frames. Scalar indexing a noncontiguous tensor
+            // goes through MLX Gather and can abort when Metal API validation is enabled.
+            // Slice the first frame and remove the length-one dimension instead.
+            let poster = frames[0..<1].squeezed(axis: 0)
+            eval(poster)
+            firstFrame = poster
+        }
         let bytes = bgra.asData(access: .copy).data
         let frameBytes = width * height * 4
         for index in 0 ..< count {

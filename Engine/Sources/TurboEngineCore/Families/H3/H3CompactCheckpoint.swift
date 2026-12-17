@@ -151,13 +151,19 @@ final class H3CompactModulation {
     func block(_ index: Int, times: [Float]) -> [MLXArray] {
         let table = concatenated(times.map { time in
             value(at: time) { sample in
-                blocks[index][sample.step, (sample.slot * 3)..<(sample.slot * 3 + 3)]
+                blocks[index][sample.step..<(sample.step + 1), (sample.slot * 3)..<(sample.slot * 3 + 3)]
+                    .squeezed(axis: 0)
             }
         }, axis: 0)
         return table.split(parts: 6, axis: -1)
     }
 
     func output(times: [Float]) -> MLXArray {
-        stacked(times.map { time in value(at: time) { sample in final[sample.step, sample.slot] } }, axis: 0)
+        stacked(times.map { time in
+            value(at: time) { sample in
+                final[sample.step..<(sample.step + 1), sample.slot..<(sample.slot + 1)]
+                    .squeezed(axes: [0, 1])
+            }
+        }, axis: 0)
     }
 }
