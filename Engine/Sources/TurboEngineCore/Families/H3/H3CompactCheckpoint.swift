@@ -5,7 +5,40 @@ import MLXNN
 
 enum H3CompactCheckpoint {
     static func exists(_ root: URL) -> Bool {
-        FileManager.default.fileExists(atPath: root.appending(path: "adaln_cache.safetensors").path)
+        if FileManager.default.fileExists(atPath: root.appending(path: "adaln_cache.safetensors").path) {
+            return true
+        }
+        // A partially downloaded compact package should report the missing compact file,
+        // instead of falling through to the unrelated legacy export layout.
+        guard let data = try? Data(contentsOf: root.appending(path: "config.json")),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return config["model_type"] as? String == "minimax_h3" && config["partition"] as? String == "fl2va"
+    }
+
+    static func validateFolder(_ root: URL) throws {
+        let files = ["config.json", "transformer.safetensors", "text_encoder.safetensors",
+                     "adaln_cache.safetensors", "video_vae.safetensors", "audio_vae.safetensors",
+                     "tokenizer.json", "tokenizer_config.json"]
+        for file in files {
+            let url = root.appending(path: file)
+            guard FileManager.default.isReadableFile(atPath: url.path) else {
+                throw H3Error.modelNotFound("Missing compact H3 file at \(url.path)")
+            }
+        }
+        let data = try Data(contentsOf: root.appending(path: "config.json"))
+        guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              config["model_type"] as? String == "minimax_h3",
+              config["partition"] as? String == "fl2va" else {
+            throw H3Error.invalidConfiguration("Expected a compact H3 FL2VA configuration")
+        }
+        // The transformer and cached modulations reside together. The Q8 text encoder
+        // is streamed one layer at a time, so its full file size is not a RAM requirement.
+        let resident = try ["transformer.safetensors", "adaln_cache.safetensors"].reduce(0) { total, file in
+            total + (try root.appending(path: file).resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        }
+        try H3WeightLoader.checkResidentSize(resident, component: "compact transformer and AdaLN cache")
     }
 
     static func tokenizerFolder(_ root: URL) -> URL {

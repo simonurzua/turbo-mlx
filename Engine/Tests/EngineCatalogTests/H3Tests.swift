@@ -47,8 +47,22 @@ import Testing
         try config.write(to: root.appending(path: "config.json"))
         #expect(ModelLocator.isComplete(root, family: .h3))
         #expect(!ModelLocator.isComplete(root, family: .h3Ref))
+        let spec = ModelSpec(family: descriptor.family.rawValue, path: root.path, name: descriptor.name,
+                             variant: nil, lowRam: true, textEncoderPath: nil, quantize: nil)
+        let loaded = try FamilyLoader.load(spec)
+        #expect(loaded is H3VideoModel)
+        #expect(loaded.bits == 4)
+        #expect(throws: H3Error.self) { try H3VideoModel(folder: root, ref2va: true) }
+
         try FileManager.default.removeItem(at: root.appending(path: "adaln_cache.safetensors"))
         #expect(!ModelLocator.isComplete(root, family: .h3))
+        do {
+            _ = try FamilyLoader.load(spec)
+            Issue.record("An incomplete compact H3 package was accepted")
+        } catch H3Error.modelNotFound(let message) {
+            #expect(message.contains("adaln_cache.safetensors"))
+            #expect(!message.contains("mlx-prequantized/int4"))
+        }
     }
 
     @Test func firstAndLastThroughWireAndPacking() throws {

@@ -12,13 +12,20 @@ final class H3VideoModel: VideoFamilyModel {
 
     init(folder: URL, ref2va: Bool = false) throws {
         self.ref2va = ref2va
-        for component in ["text_encoder", ref2va ? "transformer_ref" : "transformer"] {
-            let url = H3PrequantizedCheckpoint.url(modelDirectory: folder, component: component, quantization: .int4)
-            guard FileManager.default.isReadableFile(atPath: url.path) else {
-                throw H3Error.modelNotFound("Missing H3 Q4 export at \(url.path)")
+        if H3CompactCheckpoint.exists(folder) {
+            guard !ref2va else {
+                throw H3Error.invalidConfiguration("The compact H3 checkpoint supports FL2VA only.")
             }
-            let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            try H3WeightLoader.checkResidentSize(bytes, component: component)
+            try H3CompactCheckpoint.validateFolder(folder)
+        } else {
+            for component in ["text_encoder", ref2va ? "transformer_ref" : "transformer"] {
+                let url = H3PrequantizedCheckpoint.url(modelDirectory: folder, component: component, quantization: .int4)
+                guard FileManager.default.isReadableFile(atPath: url.path) else {
+                    throw H3Error.modelNotFound("Missing H3 Q4 export at \(url.path)")
+                }
+                let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                try H3WeightLoader.checkResidentSize(bytes, component: component)
+            }
         }
         pipeline = H3Pipeline(modelDirectory: folder)
     }
