@@ -520,6 +520,23 @@ public final class H3VideoVAE: Module {
     /// happens in the decoder's original precision, using the unconverted overlap.
     /// The conversion must preserve the NCDHW shape.
     func decode(_ z: MLXArray, convertChunk: (MLXArray) throws -> MLXArray) rethrows -> MLXArray {
+        var decodedChunks = [MLXArray]()
+        let padFrames = try decodeChunks(z) { chunk in
+            let converted = try convertChunk(chunk)
+            eval(converted)
+            decodedChunks.append(converted)
+        }
+        var decoded = concatenated(decodedChunks, axis: 2)
+        if padFrames > 0 {
+            decoded = decoded[0..., 0..., ..<(decoded.dim(2) - padFrames), 0..., 0...]
+        }
+        return decoded
+    }
+
+    /// Deliver finalized temporal blocks in order. The caller can immediately write each
+    /// block and release it. Return the trailing padding count for unaligned latent inputs.
+    @discardableResult
+    func decodeChunks(_ z: MLXArray, emit: (MLXArray) throws -> Void) rethrows -> Int {
         let temporalRatio = config.temporalCompressionRatio
         let chunkNumFrames = tokensChunkSize * temporalRatio
 
@@ -539,7 +556,6 @@ public final class H3VideoVAE: Module {
             z = concatenated([z] + repeats, axis: 2)
         }
 
-        var decodedChunks = [MLXArray]()
         var overlap: MLXArray? = nil
         for index in 0..<numChunks {
             let start = index * tokensChunkSize
@@ -555,33 +571,23 @@ public final class H3VideoVAE: Module {
                     if let previous = overlap {
                         chunk = Self.blend(previous, chunk, extent: frameOverlap, axis: 2)
                     }
-                    let converted = try convertChunk(chunk)
-                    eval(converted)
-                    decodedChunks.append(converted)
+                    try emit(chunk)
                 } else {
                     overlap = chunk
                 }
             }
         }
-        if let previous = overlap {
-            let converted = try convertChunk(previous)
-            eval(converted)
-            decodedChunks.append(converted)
-        }
+        if let previous = overlap { try emit(previous) }
 
-        var decoded = concatenated(decodedChunks, axis: 2)
-
+        var padFrames = 0
         if padTokens > 0 {
-            // Trailing pixel frames from the repeated latents: a chunk's final latent token covers
-            // only clip_length % ratio pixel frames, the others cover the full ratio.
+            // Trailing pixel frames from the repeated latents.
             let intraTail = config.clipLength % temporalRatio
-            var padFrames = 0
             for k in 0..<padTokens {
                 let isChunkTail = intraTail != 0 && (tokensBeforePad + k) % tokensChunkSize == 0
                 padFrames += isChunkTail ? intraTail : temporalRatio
             }
-            decoded = decoded[0..., 0..., ..<(decoded.dim(2) - padFrames), 0..., 0...]
         }
-        return decoded
+        return padFrames
     }
 }

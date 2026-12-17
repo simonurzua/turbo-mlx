@@ -93,16 +93,10 @@ final class H3VideoModel: VideoFamilyModel {
         _ request: FamilyRequest, phase: (GenerationPhase) -> Void, progress: (Int, Int) -> Void,
         isCancelled: () -> Bool, audio: (MLXArray?, Int) throws -> Void, frames: (MLXArray) throws -> Void
     ) throws -> GeneratedClip {
-        let input = try Self.prepare(request, ref2va: ref2va, isCancelled: isCancelled)
-        let result = try pipeline.generate(input, phase: phase, progress: progress, isCancelled: isCancelled)
-        if isCancelled() { throw GenerationError.cancelled }
-        try audio(result.audioWaveform, result.sampleRate)
-        // Bound the RGB-to-BGRA conversion and the writer's host copy.
-        for start in stride(from: 0, to: result.videoFrames.dim(0), by: 8) {
-            if isCancelled() { throw GenerationError.cancelled }
-            try frames(result.videoFrames[start ..< min(start + 8, result.videoFrames.dim(0))])
-        }
-        return GeneratedClip(width: request.width, height: request.height, frames: result.videoFrames.dim(0),
-                             fps: Double(result.fps))
+        var input = try Self.prepare(request, ref2va: ref2va, isCancelled: isCancelled)
+        let count = try pipeline.generateStreaming(&input, phase: phase, progress: progress, isCancelled: isCancelled,
+                                                   audio: { try audio($0, $1) }, frames: frames)
+        return GeneratedClip(width: request.width, height: request.height, frames: count,
+                             fps: Double(H3Constants.fps))
     }
 }

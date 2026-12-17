@@ -179,57 +179,53 @@ public final class H3Pipeline {
         let tokenizer = try BPETokenizer(
             folder: H3CompactCheckpoint.tokenizerFolder(modelDirectory))
 
-        // Prepare every reference's vision blocks first, so the tower is loaded once and freed
-        // before the Q4 text stack lands.
+        // Keep the vision tower resident once, consuming one reference block at a time.
+        // Only the outputs needed by Qwen's presentation and deepstack survive each block.
         var presentationReferences = [H3PresentationReference]()
-        var visionBlocks = [(patches: MLXArray, gridH: Int, gridW: Int)]()
-        for reference in references {
-            switch reference {
-            case .image(let entry):
-                let (patches, gridH, gridW) = entry.image.visionPatches()
-                visionBlocks.append((patches, gridH, gridW))
-                presentationReferences.append(.image(gridH: gridH, gridW: gridW))
-            case .video(let entry):
-                let prepared = try H3ReferenceVideoProcessor.prepare(frames: entry.frames)
-                for block in prepared.blocks {
-                    visionBlocks.append((block, prepared.gridH, prepared.gridW))
-                }
-                presentationReferences.append(
-                    entry.audio == nil
-                        ? .video(
-                            gridH: prepared.gridH, gridW: prepared.gridW,
-                            blockTimestamps: prepared.blockTimestamps)
-                        : .videoWithAudio(
-                            gridH: prepared.gridH, gridW: prepared.gridW,
-                            blockTimestamps: prepared.blockTimestamps))
-            case .audio:
-                presentationReferences.append(.audio)
-            }
-        }
-
         var imageEmbeds: MLXArray?
         var deepstack = [MLXArray]()
-        if !visionBlocks.isEmpty {
-            var tower: Qwen3VLVisionTower? = try H3WeightLoader.loadVisionTower(
-                modelDirectory: modelDirectory)
+        do {
+            var tower: Qwen3VLVisionTower?
             var embedsPerBlock = [MLXArray]()
             var deepstackPerBlock = [[MLXArray]]()
-            for block in visionBlocks {
+            func encodeBlock(_ patches: MLXArray, _ gridH: Int, _ gridW: Int) throws {
                 if isCancelled() { throw GenerationError.cancelled }
-                let (embeds, taps) = tower!(block.patches, gridH: block.gridH, gridW: block.gridW,
-                                           materializeBlocks: true)
+                if tower == nil {
+                    tower = try H3WeightLoader.loadVisionTower(modelDirectory: modelDirectory)
+                }
+                let (embeds, taps) = tower!(patches, gridH: gridH, gridW: gridW, materializeBlocks: true)
+                eval([embeds] + taps)
                 embedsPerBlock.append(embeds)
                 deepstackPerBlock.append(taps)
-                eval([embeds] + taps)
             }
-            imageEmbeds = concatenated(embedsPerBlock, axis: 0)
-            deepstack = (0..<deepstackPerBlock[0].count).map { level in
-                concatenated(deepstackPerBlock.map { $0[level] }, axis: 0)
+
+            for reference in references {
+                if isCancelled() { throw GenerationError.cancelled }
+                switch reference {
+                case .image(let entry):
+                    let (patches, gridH, gridW) = entry.image.visionPatches()
+                    try encodeBlock(patches, gridH, gridW)
+                    presentationReferences.append(.image(gridH: gridH, gridW: gridW))
+                case .video(let entry):
+                    let prepared = try H3ReferenceVideoProcessor.visitBlocks(frames: entry.frames, consume: encodeBlock)
+                    presentationReferences.append(
+                        entry.audio == nil
+                            ? .video(gridH: prepared.gridH, gridW: prepared.gridW, blockTimestamps: prepared.blockTimestamps)
+                            : .videoWithAudio(gridH: prepared.gridH, gridW: prepared.gridW, blockTimestamps: prepared.blockTimestamps))
+                case .audio:
+                    presentationReferences.append(.audio)
+                }
             }
-            eval([imageEmbeds!] + deepstack)
             tower = nil
-            Memory.clearCache()
+            if !embedsPerBlock.isEmpty {
+                imageEmbeds = concatenated(embedsPerBlock, axis: 0)
+                deepstack = (0..<deepstackPerBlock[0].count).map { level in
+                    concatenated(deepstackPerBlock.map { $0[level] }, axis: 0)
+                }
+                eval([imageEmbeds!] + deepstack)
+            }
         }
+        Memory.clearCache()
 
         let presentation = try H3Presentation.ref2va(
             prompt: prompt, references: presentationReferences, tokenizer: tokenizer)
@@ -382,14 +378,33 @@ public final class H3Pipeline {
         _ request: H3GenerationRequest, phase: (GenerationPhase) -> Void,
         progress: (Int, Int) -> Void, isCancelled: () -> Bool
     ) throws -> H3GenerationResult {
+        var waveform: MLXArray?
+        var sampleRate = H3Constants.audioSampleRate
+        var chunks = [MLXArray]()
+        var ownedRequest = request
+        _ = try generateStreaming(&ownedRequest, phase: phase, progress: progress, isCancelled: isCancelled,
+                                  audio: { samples, rate in waveform = samples; sampleRate = rate },
+                                  frames: { chunks.append($0) })
+        let video = concatenated(chunks, axis: 0)
+        eval(video)
+        return H3GenerationResult(videoFrames: video, audioWaveform: waveform!,
+                                  fps: H3Constants.fps, sampleRate: sampleRate)
+    }
+
+    /// Consumes the request's media after encoding it, freeing decoded source frames
+    /// before the transformer loads. The collecting helper above preserves its caller's request.
+    func generateStreaming(
+        _ request: inout H3GenerationRequest, phase: (GenerationPhase) -> Void,
+        progress: (Int, Int) -> Void, isCancelled: () -> Bool,
+        audio: (MLXArray, Int) throws -> Void, frames: (MLXArray) throws -> Void
+    ) throws -> Int {
         let previousCacheLimit = Memory.cacheLimit
         if H3CompactCheckpoint.exists(modelDirectory) { Memory.cacheLimit = min(previousCacheLimit, 1 << 30) }
         defer { Memory.cacheLimit = previousCacheLimit }
         // 1. Geometry. The first keyframe (if any) is the geometry anchor: it sets the canvas
         // aspect and is stretched onto it; a second keyframe follows and is cover-cropped.
-        let anchors = request.anchors
-        var keyframes = anchors.map(\.image)
-        let keyframeAnchors = anchors.map(\.name)
+        var keyframes = request.anchors.map(\.image)
+        let keyframeAnchors = request.anchors.map(\.name)
 
         let (height, width): (Int, Int)
         if let h = request.height, let w = request.width {
@@ -407,6 +422,8 @@ public final class H3Pipeline {
         keyframes = keyframes.enumerated().map { index, keyframe in
             keyframe.prepared(canvasWidth: width, canvasHeight: height, stretch: index == 0)
         }
+        request.image = nil
+        request.lastImage = nil
         let numFrames = try H3Geometry.alignNumFrames(request.numFrames)
         let duration = Double(numFrames) / Double(H3Constants.fps)
         if !(H3Constants.minDuration...H3Constants.maxDuration).contains(duration) {
@@ -423,14 +440,13 @@ public final class H3Pipeline {
                 + "\(audioLatents) audio latents/channel")
 
         if isCancelled() { throw GenerationError.cancelled }
-        let references = request.references
-        let isRef2VA = !references.isEmpty
+        let isRef2VA = !request.references.isEmpty
         if isRef2VA && !keyframes.isEmpty {
             throw H3Error.invalidInput("Ref2VA and first/last frames cannot be combined.")
         }
         let (promptEmbeds, textTags) = isRef2VA
             ? try encodeRef2VAPrompt(
-                request.prompt, references: references, quantization: .int4, isCancelled: isCancelled)
+                request.prompt, references: request.references, quantization: .int4, isCancelled: isCancelled)
             : try encodePrompt(
                 request.prompt, keyframes: keyframes,
                 quantization: .int4)
@@ -442,7 +458,8 @@ public final class H3Pipeline {
         var encodedReferences: H3EncodedReferences?
         let layout: H3PackedSequence
         if isRef2VA {
-            let encoded = try encodeReferences(references, patchSize: patch, isCancelled: isCancelled)
+            let encoded = try encodeReferences(request.references, patchSize: patch, isCancelled: isCancelled)
+            request.references.removeAll()
             encodedReferences = encoded
             layout = try H3Packing.buildRef2VAPackedSequence(
                 textTokenTags: textTags,
@@ -465,6 +482,8 @@ public final class H3Pipeline {
                 keyframeAnchors: keyframeAnchors
             )
         }
+        keyframes.removeAll()
+        Memory.clearCache()
         H3Debug.log("packed sequence: \(layout.sequenceLength) rows "
             + "(\(layout.numConditionVideoRows) condition video, "
             + "\(layout.numConditionAudioRows) condition audio)")
@@ -517,9 +536,8 @@ public final class H3Pipeline {
         // ref2va: the reference soundtracks sit in front of the generated audio rows and ride
         // through every step unchanged, exactly as the visual conditioning does on the video side.
         // Kept apart from `audioRows`, which stays the generated rows the scheduler steps.
-        let referenceAudioBlocks = encodedReferences.map(\.audioRows) ?? []
         var audioConditionRows: MLXArray?
-        if !referenceAudioBlocks.isEmpty {
+        if let referenceAudioBlocks = encodedReferences?.audioRows, !referenceAudioBlocks.isEmpty {
             let rows = referenceAudioBlocks.count == 1
                 ? referenceAudioBlocks[0] : concatenated(referenceAudioBlocks, axis: 0)
             guard rows.dim(0) == layout.numConditionAudioRows else {
@@ -530,6 +548,7 @@ public final class H3Pipeline {
             audioConditionRows = rows
             eval(rows)
         }
+        encodedReferences = nil
         eval(videoRows, audioRows)
 
         if isCancelled() { throw GenerationError.cancelled }
@@ -580,61 +599,61 @@ public final class H3Pipeline {
         }
         // Free the transformer before anything else loads.
         transformer = nil
+        conditionRows = nil
+        audioConditionRows = nil
         Memory.clearCache()
 
         if isCancelled() { throw GenerationError.cancelled }
         phase(.decoding)
-        // 6. Video decode. Convert finalized temporal blocks to RGB8 before joining
-        // them, and release the video decoder before loading the audio VAE.
-        let frames: MLXArray
+        // Decode sound first so the MP4 writer can begin before visual decoding.
+        // The audio and video VAEs are independent and use no random sampling here.
         do {
-            let videoVAE = try H3WeightLoader.loadVideoVAE(modelDirectory: modelDirectory)
-            var latents = H3Packing.unpatchifyVideoTokens(
-                videoRows,
-                numLatentFrames: latentFrames,
-                latentHeight: latentHeight,
-                latentWidth: latentWidth,
-                channels: 24,
-                patchSize: patch
-            ).asType(.float32)
-            let vMean = MLXArray(videoVAE.config.latentsMean).reshaped(1, -1, 1, 1, 1)
-            let vStd = MLXArray(videoVAE.config.latentsStd).reshaped(1, -1, 1, 1, 1)
-            latents = latents * vStd + vMean
-
-            let pMean = MLXArray(H3Constants.pixelMean).reshaped(1, -1, 1, 1, 1)
-            let pStd = MLXArray(H3Constants.pixelStd).reshaped(1, -1, 1, 1, 1)
-            let video = try videoVAE.decode(latents) { chunk in
-                if isCancelled() { throw GenerationError.cancelled }
-                guard all(isFinite(chunk)).item(Bool.self) else {
-                    throw H3Error.generationFailed("H3 video decoder produced invalid pixels.")
-                }
-                let rgb = clip(chunk.asType(.float32) * pStd + pMean, min: 0.0, max: 1.0)
-                return (rgb * 255.0).round().asType(.uint8)
+            let audioVAE = try H3WeightLoader.loadAudioVAE(modelDirectory: modelDirectory)
+            var audioLatentTensor = H3Packing.unpackAudioTokens(audioRows, numAudioLatents: audioLatents)
+                .asType(.float32)
+            let aMean = MLXArray(audioVAE.config.latentsMean).reshaped(1, -1, 1)
+            let aStd = MLXArray(audioVAE.config.latentsStd).reshaped(1, -1, 1)
+            audioLatentTensor = audioLatentTensor * aStd + aMean
+            let waveform = try audioVAE.decode(audioLatentTensor)
+            eval(waveform)
+            guard all(isFinite(waveform)).item(Bool.self) else {
+                throw H3Error.generationFailed("H3 audio decoder produced invalid samples.")
             }
-            frames = video.squeezed(axis: 0).transposed(1, 2, 3, 0)
-            eval(frames)
+            try audio(waveform, audioVAE.config.samplingRate)
         }
         Memory.clearCache()
+        if isCancelled() { throw GenerationError.cancelled }
 
-        // 7. Audio decode (stereo = batch of 2 through the mono VAE).
-        let audioVAE = try H3WeightLoader.loadAudioVAE(modelDirectory: modelDirectory)
-        var audioLatentTensor = H3Packing.unpackAudioTokens(audioRows, numAudioLatents: audioLatents)
-            .asType(.float32)
-        let aMean = MLXArray(audioVAE.config.latentsMean).reshaped(1, -1, 1)
-        let aStd = MLXArray(audioVAE.config.latentsStd).reshaped(1, -1, 1)
-        audioLatentTensor = audioLatentTensor * aStd + aMean
-        let waveform = try audioVAE.decode(audioLatentTensor)  // (2, samples)
-        eval(waveform)
-        if !all(isFinite(waveform)).item(Bool.self) {
-            throw H3Error.generationFailed("H3 audio decoder produced invalid samples.")
+        // Stream finalized RGB blocks straight to the writer instead of retaining the clip.
+        let videoVAE = try H3WeightLoader.loadVideoVAE(modelDirectory: modelDirectory)
+        var latents = H3Packing.unpatchifyVideoTokens(
+            videoRows, numLatentFrames: latentFrames, latentHeight: latentHeight,
+            latentWidth: latentWidth, channels: 24, patchSize: patch
+        ).asType(.float32)
+        let vMean = MLXArray(videoVAE.config.latentsMean).reshaped(1, -1, 1, 1, 1)
+        let vStd = MLXArray(videoVAE.config.latentsStd).reshaped(1, -1, 1, 1, 1)
+        latents = latents * vStd + vMean
+        let pMean = MLXArray(H3Constants.pixelMean).reshaped(1, -1, 1, 1, 1)
+        let pStd = MLXArray(H3Constants.pixelStd).reshaped(1, -1, 1, 1, 1)
+        var delivered = 0
+        try videoVAE.decodeChunks(latents) { chunk in
+            if isCancelled() { throw GenerationError.cancelled }
+            guard all(isFinite(chunk)).item(Bool.self) else {
+                throw H3Error.generationFailed("H3 video decoder produced invalid pixels.")
+            }
+            let rgb = clip(chunk.asType(.float32) * pStd + pMean, min: 0.0, max: 1.0)
+            let batch = (rgb * 255.0).round().asType(.uint8).squeezed(axis: 0).transposed(1, 2, 3, 0)
+            eval(batch)
+            let count = min(batch.dim(0), numFrames - delivered)
+            for start in stride(from: 0, to: count, by: 8) {
+                if isCancelled() { throw GenerationError.cancelled }
+                try frames(batch[start..<min(start + 8, count)])
+            }
+            delivered += count
         }
-        Memory.clearCache()
-
-        return H3GenerationResult(
-            videoFrames: frames,
-            audioWaveform: waveform,
-            fps: H3Constants.fps,
-            sampleRate: audioVAE.config.samplingRate
-        )
+        guard delivered == numFrames else {
+            throw H3Error.generationFailed("H3 decoded \(delivered) frames instead of \(numFrames).")
+        }
+        return delivered
     }
 }

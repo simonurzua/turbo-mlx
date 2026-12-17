@@ -761,6 +761,7 @@ import Testing
                 #expect(samples > 0)
                 #expect(batch.shape.dropFirst() == [height, width, 3])
                 #expect(batch.dtype == .uint8)
+                #expect(batch.dim(0) <= 8)
                 try writer?.append(frames: batch)
                 count += batch.dim(0)
             })
@@ -872,6 +873,23 @@ import Testing
                                                isCancelled: { false })
             #expect(steps == 1 && output.videoFrames.shape == [124, 64, 64, 3])
             #expect(output.audioWaveform.shape == [2, 207 * 800])
+
+            var streamedWaveform: MLXArray?
+            var batches = [MLXArray]()
+            let streamed = try pipeline.generateStreaming(&input, phase: { _ in }, progress: { _, _ in },
+                isCancelled: { false }, audio: { waveform, rate in
+                    #expect(rate == 32_000)
+                    streamedWaveform = waveform
+                }, frames: { batch in
+                    #expect(streamedWaveform != nil)
+                    #expect(batch.dim(0) <= 8)
+                    batches.append(batch)
+                })
+            #expect(input.references.isEmpty)
+            #expect(streamed == 124)
+            #expect(concatenated(batches, axis: 0).asArray(UInt8.self) == output.videoFrames.asArray(UInt8.self))
+            let streamedSound = try #require(streamedWaveform)
+            #expect(max(abs(streamedSound - output.audioWaveform)).item(Float.self) < 0.00001)
         }
     }
 

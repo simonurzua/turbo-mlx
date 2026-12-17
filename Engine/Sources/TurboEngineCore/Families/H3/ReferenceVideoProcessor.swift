@@ -117,45 +117,42 @@ public enum H3ReferenceVideoProcessor {
     public static func prepare(
         frames: [H3KeyframeImage], patchSize: Int = 16, mergeSize: Int = 2, temporalPatch: Int = 2
     ) throws -> Prepared {
+        var blocks = [MLXArray]()
+        let geometry = try visitBlocks(frames: frames, patchSize: patchSize, mergeSize: mergeSize,
+                                       temporalPatch: temporalPatch) { patches, _, _ in
+            blocks.append(patches)
+        }
+        return Prepared(blocks: blocks, gridH: geometry.gridH, gridW: geometry.gridW,
+                        blockTimestamps: geometry.blockTimestamps)
+    }
+
+    /// Generate and consume each pair independently, so a long reference never needs
+    /// to keep all its resized frames and patch tensors in memory at the same time.
+    static func visitBlocks(
+        frames: [H3KeyframeImage], patchSize: Int = 16, mergeSize: Int = 2, temporalPatch: Int = 2,
+        consume: (MLXArray, Int, Int) throws -> Void
+    ) throws -> (gridH: Int, gridW: Int, blockTimestamps: [Double]) {
         guard let first = frames.first else {
             throw H3Error.invalidInput("A reference video must carry at least one frame.")
         }
         let (indices, blockTimestamps) = try sampleConditionFrames(
             frameCount: frames.count, temporalPatch: temporalPatch)
-
         let (height, width) = try smartResize(
             numFrames: indices.count, height: first.height, width: first.width,
             temporalPatch: temporalPatch, factor: patchSize * mergeSize)
-        // Frames normalized onto their own canvas are already a multiple of 32 and, below roughly
-        // 12.5 s of reference, already inside `maxPixels` — so this is a pass-through on the
-        // common path and only a long reference at the largest canvas is actually downscaled.
-        var sampled = indices.map { index -> H3KeyframeImage in
-            let frame = frames[index]
-            return frame.width == width && frame.height == height
-                ? frame
-                : frame.resized(toWidth: width, toHeight: height, filter: .bicubic)
-        }
-        // Tail padded to the temporal patch by repeating the last sampled frame.
-        let tail = (temporalPatch - sampled.count % temporalPatch) % temporalPatch
-        if tail > 0 {
-            sampled.append(contentsOf: [H3KeyframeImage](repeating: sampled[sampled.count - 1], count: tail))
-        }
-        guard sampled.count / temporalPatch == blockTimestamps.count else {
-            throw H3Error.invalidInput(
-                "The processor merged the reference into \(sampled.count / temporalPatch) vision blocks "
-                    + "but MiniMax-H3 labels \(blockTimestamps.count) of them.")
-        }
-
         let (gridH, gridW) = (height / patchSize, width / patchSize)
-        var blocks = [MLXArray]()
-        blocks.reserveCapacity(sampled.count / temporalPatch)
-        for group in stride(from: 0, to: sampled.count, by: temporalPatch) {
-            blocks.append(
-                patchifyGroup(
-                    Array(sampled[group..<(group + temporalPatch)]),
-                    patchSize: patchSize, mergeSize: mergeSize))
+
+        for groupStart in stride(from: 0, to: indices.count, by: temporalPatch) {
+            let group = (0..<temporalPatch).map { offset -> H3KeyframeImage in
+                let frame = frames[indices[min(groupStart + offset, indices.count - 1)]]
+                return frame.width == width && frame.height == height
+                    ? frame
+                    : frame.resized(toWidth: width, toHeight: height, filter: .bicubic)
+            }
+            let patches = patchifyGroup(group, patchSize: patchSize, mergeSize: mergeSize)
+            try consume(patches, gridH, gridW)
         }
-        return Prepared(blocks: blocks, gridH: gridH, gridW: gridW, blockTimestamps: blockTimestamps)
+        return (gridH, gridW, blockTimestamps)
     }
 
     /// One temporal group -> `(gridH * gridW, 3 * temporalPatch * patch * patch)` rows in the
